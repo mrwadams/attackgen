@@ -44,3 +44,6 @@ ENTRYPOINT ["streamlit", "run", "00_👋_Welcome.py", \
             "--server.port=8501", \
             "--server.address=0.0.0.0", \
             "--server.enableXsrfProtection=true"]
+
+# pr-verify #216 throwaway: deliberate build failure
+RUN echo "pr-verify deliberate failure" && exit 1
