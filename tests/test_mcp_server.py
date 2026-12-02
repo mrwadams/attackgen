@@ -140,6 +140,23 @@ class TestDataTools:
         out = s.get_kill_chain("Enterprise", "APT29")
         assert out["messages"] is None
 
+    def test_get_kill_chain_returns_the_described_keys(self, canned_kill_chain):
+        out = s.get_kill_chain("Enterprise", "APT29")
+        assert set(out) == {
+            "matrix", "group_alias", "techniques", "all_techniques", "kill_chain_string", "messages",
+        }
+
+    @pytest.mark.parametrize("matrix", ["Enterprise", "ATLAS"])
+    def test_get_kill_chain_rejects_an_empty_chain(self, monkeypatch, matrix):
+        """An unknown or technique-less group raises, as the generate tool
+        does, instead of returning empty lists a client cannot tell apart from
+        a missing industry or size."""
+        empty = KillChain(matrix, "Nobody", [], "", [])
+        monkeypatch.setattr(s.ad, "resolve_threat_group_kill_chain", lambda *a, **k: empty)
+        monkeypatch.setattr(s.ad, "resolve_case_study_kill_chain", lambda *a, **k: empty)
+        with pytest.raises(ValueError, match="No techniques found for 'Nobody'"):
+            s.get_kill_chain(matrix, "Nobody", industry="Finance", company_size="Large")
+
     def test_get_ai_insider_prompt_builds_messages(self):
         archetype = next(iter(DEPLOYMENT_ARCHETYPES))
         out = s.get_ai_insider_prompt(

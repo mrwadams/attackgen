@@ -163,14 +163,17 @@ def get_kill_chain(
 
     For Enterprise/ICS one technique is sampled per kill-chain phase (pass
     ``seed`` for a deterministic draw); ATLAS uses the case study's full
-    documented procedure. When both ``industry`` and ``company_size`` are given,
-    a ready-to-run ``messages`` prompt is included so a client model can generate
-    the scenario directly. Returns ``techniques``, ``all_techniques``,
-    ``kill_chain_string`` and (optionally) ``messages``.
+    documented procedure. Returns ``matrix``, ``group_alias``, ``techniques``
+    (the set the scenario is built from), ``all_techniques`` (every technique
+    the group uses, deduplicated), ``kill_chain_string`` and ``messages``.
+    ``messages`` is a ready-to-run prompt a client model can generate the
+    scenario from when both ``industry`` and ``company_size`` are given, and
+    ``None`` otherwise. Raises ``ValueError`` when the group is unknown or has no
+    techniques in the matrix.
     """
-    kc = ad.resolve_kill_chain(matrix, group, seed=seed)
+    kc = _resolve_usable_kill_chain(matrix, group, seed)
     result = asdict(kc)
-    if industry and company_size and kc.techniques:
+    if industry and company_size:
         result["messages"] = build_threat_group_messages(
             matrix=matrix,
             selected_group_alias=group,
@@ -181,6 +184,18 @@ def get_kill_chain(
     else:
         result["messages"] = None
     return result
+
+
+def _resolve_usable_kill_chain(matrix: Matrix, group: str, seed: int | None) -> ad.KillChain:
+    """Resolve a kill chain, raising ``ValueError`` when it has no techniques.
+
+    An unknown group and a group with no techniques both resolve to an empty
+    chain, so this is the one check that tells the client either way.
+    """
+    kc = ad.resolve_kill_chain(matrix, group, seed=seed)
+    if not kc.techniques:
+        raise ValueError(f"No techniques found for '{group}' in the {matrix} matrix.")
+    return kc
 
 
 def _known_technique_ids(matrix: Matrix, techniques: list[str]) -> list[str]:
@@ -424,9 +439,7 @@ def generate_threat_group_scenario(
         provider=provider, model=model, api_key=api_key, api_base=api_base,
         trace_name="Threat Group Scenario (MCP)", trace_tags=("threat_group_scenario", "mcp"),
     )
-    kc = ad.resolve_kill_chain(matrix, group, seed=seed)
-    if not kc.techniques:
-        raise ValueError(f"No techniques found for '{group}' in the {matrix} matrix.")
+    kc = _resolve_usable_kill_chain(matrix, group, seed)
     messages = build_threat_group_messages(
         matrix=matrix,
         selected_group_alias=group,
