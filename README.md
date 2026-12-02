@@ -255,9 +255,7 @@ docker pull mrwadams/attackgen
 
 ## LangSmith Setup
 
-If you would like to use LangSmith for debugging, testing, and monitoring of model performance, you will need to set up a LangSmith account. Please follow the instructions [here](https://docs.smith.langchain.com/) to set up your account and obtain your API key. Tracing reads the key from the `LANGCHAIN_API_KEY` environment variable.
-
-A `.streamlit/secrets.toml` file is needed only for LangSmith feedback (the 👍 and 👎 buttons on generated scenarios), and AttackGen runs without it. To enable feedback, use the `secrets.toml-example` file in the `.streamlit/` directory as a template for your own secrets.toml file.
+If you would like to use LangSmith for debugging, testing, and monitoring of model performance, you will need to set up a LangSmith account. Please follow the instructions [here](https://docs.smith.langchain.com/) to set up your account and obtain your API key. Put the key in `.streamlit/secrets.toml` as `LANGCHAIN_API_KEY`, using the `secrets.toml-example` file in the `.streamlit/` directory as a template. That one setting turns on both tracing and the 👍 and 👎 feedback buttons on generated scenarios. A key set only in `.env` enables neither. A key set as a shell environment variable turns on tracing but not the feedback buttons. AttackGen runs without the file.
 
 ## Data Setup
 

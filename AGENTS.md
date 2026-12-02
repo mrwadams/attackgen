@@ -137,4 +137,5 @@ Loaded from `.env`:
 - Model API keys: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`, `MISTRAL_API_KEY`, `GROQ_API_KEY`, `CUSTOM_API_KEY`
 - Custom endpoint: `CUSTOM_BASE_URL`, `CUSTOM_MODEL_NAME`
 - MCP generate-tool defaults: `ATTACKGEN_PROVIDER` (default `OpenAI API`) and `ATTACKGEN_MODEL`, used when a call omits `provider`/`model`
-- Optional: `LANGCHAIN_API_KEY` for LangSmith tracing (also configurable via `.streamlit/secrets.toml`)
+
+`LANGCHAIN_API_KEY` is not read from `.env`. It goes in `.streamlit/secrets.toml`, which Streamlit loads at server start and copies into the environment before `core/llm.py` reads it at import, so it enables both tracing and the feedback widget (which reads `st.secrets`).
