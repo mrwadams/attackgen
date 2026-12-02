@@ -109,10 +109,47 @@ jobs:
         with:
           category: "/language:${{matrix.language}}"
 
+  docker-inputs:
+    name: Docker Inputs Changed
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check whether the PR changes an image input
+        id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # The image is `COPY . .` plus `pip install -r requirements.txt`
+          # (`-e .`), so these are the files that can break the build. A
+          # failed diff fails the job here rather than skipping the build.
+          files=$(git diff --name-only "$BASE...$HEAD" -- Dockerfile .dockerignore requirements.txt pyproject.toml)
+          if [ -n "$files" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
   docker-security:
     name: Docker Image Security
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    needs: docker-inputs
+    # docker-inputs is skipped outside pull requests, so `!cancelled()` keeps
+    # push and dispatch runs from being skipped along with it.
+    if: >-
+      !cancelled() && (
+        github.event_name == 'push' ||
+        github.event_name == 'workflow_dispatch' ||
+        needs.docker-inputs.outputs.changed == 'true'
+      )
 
     steps:
       - name: Checkout code
@@ -174,7 +211,7 @@ jobs:
   security-summary:
     name: Security Scan Summary
     runs-on: ubuntu-latest
-    needs: [python-security, secret-scanning, codeql-analysis, docker-security, dependency-review]
+    needs: [python-security, secret-scanning, codeql-analysis, docker-inputs, docker-security, dependency-review]
     if: always()
 
     steps:
