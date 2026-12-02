@@ -108,7 +108,7 @@ Our security workflow runs on pushes and pull requests to `main` and `develop`, 
 
 4. **Container Security**
    - **Trivy**: Scans Docker images for vulnerabilities in OS packages and dependencies
-   - Runs on pushes to `main` and `develop` and on manual dispatch only. Pull requests and the weekly scheduled scan do not build or scan the image.
+   - Runs on pushes to `main` and `develop`, on manual dispatch, and on pull requests that change `Dockerfile`, `.dockerignore`, `requirements.txt` or `pyproject.toml`. Other pull requests and the weekly scheduled scan do not build or scan the image.
 
 5. **Dependency Review**
    - Automated review of dependency changes in pull requests (runs on pull requests only)
@@ -120,7 +120,7 @@ Our security workflow runs on pushes and pull requests to `main` and `develop`, 
 Security scan results are available in multiple locations:
 
 - **GitHub Security Tab**: View all code scanning alerts, secret scanning alerts, and Dependabot alerts
-- **Pull Request Checks**: Security scans except Trivy run on every PR with results visible in the checks
+- **Pull Request Checks**: Security scans run on every PR with results visible in the checks. Trivy runs only on PRs that change the image inputs
 - **Actions Tab**: Detailed workflow logs and security reports
 - **Workflow Artifacts**: Downloadable JSON reports (Bandit, pip-audit) for deeper analysis
 
@@ -128,7 +128,7 @@ Security scan results are available in multiple locations:
 
 - **Scheduled Scans**: Security workflow runs weekly (Mondays at 9 AM UTC) to catch newly disclosed vulnerabilities
 - **Push-based Scans**: Automatic scanning on every push to `main` and `develop` branches
-- **Pull Request Scanning**: All PRs are scanned before merge, except for the Trivy image scan
+- **Pull Request Scanning**: All PRs are scanned before merge. The Trivy image scan runs only on PRs that change the image inputs
 
 ### Addressing Security Findings
 
