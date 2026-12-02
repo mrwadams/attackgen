@@ -164,8 +164,10 @@ def get_kill_chain(
     For Enterprise/ICS one technique is sampled per kill-chain phase (pass
     ``seed`` for a deterministic draw); ATLAS uses the case study's full
     documented procedure. Returns ``matrix``, ``group_alias``, ``techniques``
-    (the set the scenario is built from), ``all_techniques`` (every technique
-    the group uses, deduplicated), ``kill_chain_string`` and ``messages``.
+    (the set the scenario is built from), ``all_techniques`` (for Enterprise/ICS
+    every technique the group uses, deduplicated; for ATLAS the same list as
+    ``techniques``, which can repeat a step), ``kill_chain_string`` and
+    ``messages``.
     ``messages`` is a ready-to-run prompt a client model can generate the
     scenario from when both ``industry`` and ``company_size`` are given, and
     ``None`` otherwise. Raises ``ValueError`` when the group is unknown or has no
