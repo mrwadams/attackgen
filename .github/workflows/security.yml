@@ -129,9 +129,11 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           # The image is `COPY . .` plus `pip install -r requirements.txt`
-          # (`-e .`), so these are the files that can break the build. A
-          # failed diff fails the job here rather than skipping the build.
-          files=$(git diff --name-only "$BASE...$HEAD" -- Dockerfile .dockerignore requirements.txt pyproject.toml)
+          # (`-e .`), so these are the files that can break the build. This
+          # workflow is listed too, so a change to the build or Trivy steps
+          # (such as an action bump) is tried on the PR. A failed diff fails
+          # the job here rather than skipping the build.
+          files=$(git diff --name-only "$BASE...$HEAD" -- Dockerfile .dockerignore requirements.txt pyproject.toml .github/workflows/security.yml)
           if [ -n "$files" ]; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           else

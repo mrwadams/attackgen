@@ -104,7 +104,10 @@ def _pr_changes(tmp_path, changed_file):
     return output.read_text().splitlines()
 
 
-@pytest.mark.parametrize("changed_file", ["Dockerfile", ".dockerignore", "requirements.txt", "pyproject.toml"])
+@pytest.mark.parametrize(
+    "changed_file",
+    ["Dockerfile", ".dockerignore", "requirements.txt", "pyproject.toml", ".github/workflows/security.yml"],
+)
 def test_inputs_step_reports_an_image_input_change(tmp_path, changed_file):
     assert _pr_changes(tmp_path, changed_file) == ["changed=true"]
 

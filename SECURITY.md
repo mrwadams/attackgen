@@ -108,7 +108,7 @@ Our security workflow runs on pushes and pull requests to `main` and `develop`, 
 
 4. **Container Security**
    - **Trivy**: Scans Docker images for vulnerabilities in OS packages and dependencies
-   - Runs on pushes to `main` and `develop`, on manual dispatch, and on pull requests that change `Dockerfile`, `.dockerignore`, `requirements.txt` or `pyproject.toml`. Other pull requests and the weekly scheduled scan do not build or scan the image.
+   - Runs on pushes to `main` and `develop`, on manual dispatch, and on pull requests that change `Dockerfile`, `.dockerignore`, `requirements.txt`, `pyproject.toml` or this workflow (`.github/workflows/security.yml`). Other pull requests and the weekly scheduled scan do not build or scan the image.
 
 5. **Dependency Review**
    - Automated review of dependency changes in pull requests (runs on pull requests only)
