@@ -9,6 +9,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -619,3 +624,46 @@ class TestGenerateTools:
         assert "custom body" in out
         assert "\n\n---\n\n" in out
         assert "Analytic 1428" in out
+
+
+def test_dotenv_next_to_the_server_is_loaded_without_overriding_the_environment(tmp_path):
+    """A clone's .env configures the MCP server, and a variable already set wins.
+
+    Runs a copy of the server beside a temporary .env in a subprocess, so the
+    import-time load sees a fresh environment. LITELLM_MODE=PRODUCTION stops
+    litellm's own load_dotenv() at import, so only the server's call is tested
+    and the developer's .env is never read."""
+    repo = Path(s.__file__).parent
+    shutil.copy(repo / "mcp_server.py", tmp_path / "mcp_server.py")
+    (tmp_path / ".env").write_text(
+        "ATTACKGEN_PROVIDER=Anthropic API\nATTACKGEN_MODEL=dotenv-model\n"
+    )
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in {"ATTACKGEN_PROVIDER", "ATTACKGEN_MODEL"}
+    }
+    env.update(
+        ATTACKGEN_PROVIDER="Groq API",
+        LITELLM_MODE="PRODUCTION",
+        PYTHONPATH=str(repo),
+    )
+    probe = (
+        "import json, mcp_server; "
+        "print(json.dumps([mcp_server.__file__, "
+        "mcp_server._DEFAULT_PROVIDER, mcp_server._DEFAULT_MODEL]))"
+    )
+
+    out = subprocess.run(
+        [sys.executable, "-c", probe],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip().splitlines()[-1]
+
+    server_file, provider, model = json.loads(out)
+    assert Path(server_file).parent == tmp_path
+    assert provider == "Groq API"
+    assert model == "dotenv-model"

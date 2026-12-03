@@ -30,8 +30,10 @@ from __future__ import annotations
 import os
 from collections.abc import Collection
 from dataclasses import asdict
+from pathlib import Path
 from typing import Literal
 
+from dotenv import load_dotenv
 from mcp.server.mcpserver import MCPServer
 
 from core import attack_data as ad
@@ -52,6 +54,11 @@ from data import ai_insider_threats as aip
 mcp = MCPServer("attackgen")
 
 Matrix = Literal[MATRIX_NAMES]
+
+# Read the repo's .env like the Streamlit sidebar does. It is found next to this
+# file, not in the client's cwd, and variables already set (e.g. a client's
+# `env` block) win.
+load_dotenv(Path(__file__).with_name(".env"))
 
 # Provider/model defaults for the zero-arg happy path on the generate tools.
 _DEFAULT_PROVIDER = os.getenv("ATTACKGEN_PROVIDER", "OpenAI API")
