@@ -138,4 +138,6 @@ Loaded from `.env`:
 - Custom endpoint: `CUSTOM_BASE_URL`, `CUSTOM_MODEL_NAME`
 - MCP generate-tool defaults: `ATTACKGEN_PROVIDER` (default `OpenAI API`) and `ATTACKGEN_MODEL`, used when a call omits `provider`/`model`
 
+The MCP server loads the `.env` next to `mcp_server.py` at import, so it works from a clone or `pip install -e .` but not from a regular install, which reads only the process environment. Variables already set, such as those in an MCP client's `env` block, win over `.env`.
+
 `LANGCHAIN_API_KEY` is not read from `.env`. It goes in `.streamlit/secrets.toml`, which Streamlit loads at server start and copies into the environment before `core/llm.py` reads it at import, so it enables both tracing and the feedback widget (which reads `st.secrets`).

@@ -324,7 +324,7 @@ claude mcp add attackgen -- python -m mcp_server
 }
 ```
 
-You can set `ATTACKGEN_PROVIDER` and `ATTACKGEN_MODEL` in `env` to give the generate tools a default provider/model so callers don't have to pass them each time. The heavy MITRE bundles load lazily on the first data-tool call, so the server starts instantly.
+When run from a clone, the server also reads the repo's `.env`, and values in `env` take precedence over it. A regular `pip install` reads only `env`. You can set `ATTACKGEN_PROVIDER` and `ATTACKGEN_MODEL` in `env` or `.env` to give the generate tools a default provider/model so callers don't have to pass them each time. The heavy MITRE bundles load lazily on the first data-tool call, so the server starts instantly.
 
 ## Agent Skills
 
