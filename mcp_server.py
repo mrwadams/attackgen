@@ -15,8 +15,10 @@ Two tiers of tools, one MCP server:
   omitted, LiteLLM falls back to the provider's env var (``OPENAI_API_KEY`` etc.)
   — i.e. the *caller's own* key. For Custom, omitted ``model``/``api_key``/
   ``api_base`` fall back to ``CUSTOM_MODEL_NAME``/``CUSTOM_API_KEY``/
-  ``CUSTOM_BASE_URL``, as in the Streamlit sidebar. Keep these on local stdio; do not expose them on
-  a shared host, since they read credentials from the process environment.
+  ``CUSTOM_BASE_URL``, as in the Streamlit sidebar. Those variables can also
+  come from the ``.env`` next to this file, which is loaded at import. Keep these
+  on local stdio; do not expose them on a shared host, since they read
+  credentials from the process environment and that ``.env``.
 
 Run locally over stdio (default). Register in Claude Code with:
     claude mcp add attackgen -- python -m mcp_server
@@ -55,9 +57,8 @@ mcp = MCPServer("attackgen")
 
 Matrix = Literal[MATRIX_NAMES]
 
-# Read the repo's .env like the Streamlit sidebar does. It is found next to this
-# file, not in the client's cwd, and variables already set (e.g. a client's
-# `env` block) win.
+# Read the .env next to this file, never one in the client's cwd. Variables
+# already set (e.g. a client's `env` block) win.
 load_dotenv(Path(__file__).with_name(".env"))
 
 # Provider/model defaults for the zero-arg happy path on the generate tools.

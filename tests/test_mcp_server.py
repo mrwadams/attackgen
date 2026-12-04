@@ -630,12 +630,16 @@ def test_dotenv_next_to_the_server_is_loaded_without_overriding_the_environment(
     """A clone's .env configures the MCP server, and a variable already set wins.
 
     Runs a copy of the server beside a temporary .env in a subprocess, so the
-    import-time load sees a fresh environment. LITELLM_MODE=PRODUCTION stops
-    litellm's own load_dotenv() at import, so only the server's call is tested
-    and the developer's .env is never read."""
+    import-time load sees a fresh environment and the developer's .env is never
+    read. The subprocess runs from a separate directory: litellm calls
+    load_dotenv() at import, and under `python -c` that searches the cwd, so a
+    cwd holding the .env would let the test pass without the server's call."""
     repo = Path(s.__file__).parent
-    shutil.copy(repo / "mcp_server.py", tmp_path / "mcp_server.py")
-    (tmp_path / ".env").write_text(
+    server_dir, client_dir = tmp_path / "server", tmp_path / "client"
+    server_dir.mkdir()
+    client_dir.mkdir()
+    shutil.copy(repo / "mcp_server.py", server_dir / "mcp_server.py")
+    (server_dir / ".env").write_text(
         "ATTACKGEN_PROVIDER=Anthropic API\nATTACKGEN_MODEL=dotenv-model\n"
     )
     env = {
@@ -645,8 +649,7 @@ def test_dotenv_next_to_the_server_is_loaded_without_overriding_the_environment(
     }
     env.update(
         ATTACKGEN_PROVIDER="Groq API",
-        LITELLM_MODE="PRODUCTION",
-        PYTHONPATH=str(repo),
+        PYTHONPATH=os.pathsep.join([str(server_dir), str(repo)]),
     )
     probe = (
         "import json, mcp_server; "
@@ -656,7 +659,7 @@ def test_dotenv_next_to_the_server_is_loaded_without_overriding_the_environment(
 
     out = subprocess.run(
         [sys.executable, "-c", probe],
-        cwd=tmp_path,
+        cwd=client_dir,
         env=env,
         capture_output=True,
         text=True,
@@ -664,6 +667,6 @@ def test_dotenv_next_to_the_server_is_loaded_without_overriding_the_environment(
     ).stdout.strip().splitlines()[-1]
 
     server_file, provider, model = json.loads(out)
-    assert Path(server_file).parent == tmp_path
+    assert Path(server_file).parent == server_dir
     assert provider == "Groq API"
     assert model == "dotenv-model"
