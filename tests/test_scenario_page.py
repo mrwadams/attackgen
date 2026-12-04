@@ -1523,6 +1523,58 @@ def test_base_retry_records_the_model_it_ran_on(
     assert (identity.provider, identity.model) == ("Anthropic API", "claude-sonnet-5")
 
 
+def test_base_retry_waits_for_setup_to_be_complete(
+    stub_streamlit, fake_session_state, controllable_stream
+) -> None:
+    """A retry runs on the model selected now, so it needs that model's Setup
+    to be complete. While it isn't, the retry says why and stays on offer."""
+    stub_streamlit["button_returns"] = True
+    fake_session_state["chosen_model_provider"] = "OpenAI API"
+    fake_session_state["llm_model_name"] = "gpt-5.5"
+    controllable_stream.scripts = [[RuntimeError("rate limited")]]
+    _run_page(defense_narrative=False)
+
+    _click(stub_streamlit, "threat_group_retry_base")
+    stub_streamlit["button_returns"] = False
+    stub_streamlit["buttons"].clear()
+    _run_page(
+        defense_narrative=False,
+        setup=_setup_state(
+            chosen_model_provider="Anthropic API",
+            llm_model_name="claude-haiku-4-5-20251001",
+        ),
+    )
+
+    assert len(controllable_stream.calls) == 1
+    assert any(
+        "Retry needs the Setup requirements above" in w
+        for w in stub_streamlit["warnings"]
+    )
+    assert fake_session_state["threat_group_generation_status"]["phase"] == "base"
+    assert any(
+        b.get("key") == "threat_group_retry_base" for b in stub_streamlit["buttons"]
+    )
+
+
+def test_base_retry_ignores_the_pages_own_requirements(
+    stub_streamlit, fake_session_state, controllable_stream
+) -> None:
+    """The retry replays the captured inputs, so a page selection reset by
+    navigating away must not block it."""
+    stub_streamlit["button_returns"] = True
+    fake_session_state["chosen_model_provider"] = "OpenAI API"
+    fake_session_state["llm_model_name"] = "gpt-5.5"
+    controllable_stream.scripts = [[RuntimeError("rate limited")], ["# Base scenario"]]
+    _run_page(defense_narrative=False)
+
+    _click(stub_streamlit, "threat_group_retry_base")
+    stub_streamlit["button_returns"] = False
+    _run_page(requirements=_NOT_READY, defense_narrative=False)
+
+    assert len(controllable_stream.calls) == 2
+    assert _result(fake_session_state).text == "# Base scenario"
+
+
 def test_base_retry_without_a_persisted_request_uses_the_current_form(
     stub_streamlit, fake_session_state, controllable_stream
 ) -> None:

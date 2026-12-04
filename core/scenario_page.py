@@ -495,6 +495,17 @@ def run_scenario_page(
             "regenerated, and the result below is unchanged."
         )
 
+    # A retry replays the captured inputs, so the page's own requirements don't
+    # apply, but it runs on the model selected now, so Setup must be complete.
+    # Without a captured request it falls back to the form and needs both.
+    persisted = st.session_state.get(keys.request) if retry_base else None
+    retry_ready = not setup.blockers if persisted is not None else ready
+    if retry_base and not retry_ready:
+        st.warning(
+            "Retry needs the Setup requirements above to be met. Nothing was "
+            "retried, and Retry base scenario stays available below."
+        )
+
     # Reserve the notice's position now; it's written at the end of the run,
     # once we know whether this run's phases produced everything they should.
     notice_slot = st.empty()
@@ -552,12 +563,11 @@ def run_scenario_page(
         # Freeze every user-controlled value before any slow work starts. Page
         # callbacks receive this request rather than consulting live widgets.
         rendered = run_generation(freeze(current_request))
-    elif retry_base:
+    elif retry_base and retry_ready:
         # Replay the captured request rather than the live widgets, so a retry
         # regenerates the run the user actually asked for. The model is the one
         # selected now, since changing it is often how the user fixes the
         # failure, so the request is restamped to name it.
-        persisted = st.session_state.get(keys.request)
         rendered = run_generation(
             on_current_model(persisted)
             if persisted is not None
