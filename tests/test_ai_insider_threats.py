@@ -15,6 +15,7 @@ from data.ai_insider_threats import (
     STRIDE_THREATS,
     THREAT_CATEGORIES,
     resolve_template,
+    selection_blockers,
     stride_code_from_option,
     stride_options,
 )
@@ -116,3 +117,18 @@ class TestEvaluationEnvironmentEscapePreset:
             "Third-party notification",
             "Evidence preservation",
         ]
+
+
+class TestSelectionBlockers:
+    def test_no_category_and_no_stride_threat_is_blocked(self):
+        assert selection_blockers([], []) == [
+            "Select at least one threat category (or a specific STRIDE threat) "
+            "for the scenario."
+        ]
+
+    @pytest.mark.parametrize(
+        ("categories", "stride"),
+        [(["Credential Compromise"], []), ([], ["S1"]), (["Credential Compromise"], ["S1"])],
+    )
+    def test_a_category_or_a_stride_threat_is_enough(self, categories, stride):
+        assert selection_blockers(categories, stride) == []
