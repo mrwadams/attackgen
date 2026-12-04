@@ -21,6 +21,7 @@ from core.assistant import (
     SCENARIO_META_KEY,
     SCENARIO_TEXT_KEY,
 )
+from core.detections import DefenseCompanion
 from core.routes import ASSISTANT_PAGE
 from core.schemas import MODEL_KEY, PROVIDER_KEY, ResultKeys
 from core.sidebar import COMPANY_SIZES
@@ -57,12 +58,12 @@ def _page(monkeypatch: pytest.MonkeyPatch, *, narrative: bool = True) -> AppTest
     at.session_state[_KEYS.text] = _SCENARIO
     at.session_state[_KEYS.filename] = _SCENARIO_FILE
     if narrative:
-        at.session_state[_KEYS.defense] = {
-            "filename": _DEFENSE_FILE,
-            "narrative_md": _NARRATIVE,
-            "deterministic_md": "## Reference\n\nT1566",
-            "download_md": "# Detection & Response — APT29\n\n## Reference\n\nT1566",
-        }
+        at.session_state[_KEYS.defense] = DefenseCompanion(
+            deterministic_md="## Reference\n\nT1566",
+            title="APT29",
+            filename=_DEFENSE_FILE,
+            narrative_md=_NARRATIVE,
+        )
     at.run()
     assert not at.exception
     return at
@@ -164,7 +165,7 @@ def test_each_target_chats_then_applies_and_stashes_the_original(monkeypatch, ca
     # The stash `revert_to_original` restores holds what the page generated.
     assert at.session_state[_KEYS.pre_apply] == {"text": _SCENARIO, "narrative": _NARRATIVE}
     assert at.session_state[_KEYS.text] == case.text_after_apply
-    assert at.session_state[_KEYS.defense]["narrative_md"] == case.narrative_after_apply
+    assert at.session_state[_KEYS.defense].narrative_md == case.narrative_after_apply
 
 
 def test_without_a_narrative_only_the_scenario_is_offered(monkeypatch):

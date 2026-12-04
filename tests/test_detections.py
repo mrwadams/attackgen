@@ -14,7 +14,7 @@ import pytest
 
 from atlas_parser import ATLASData
 from core.detections import (
-    assemble_defense_document,
+    DefenseCompanion,
     build_defense_report,
     build_narrative_messages,
     defense_download_name,
@@ -245,19 +245,48 @@ class TestDownloadHelpers:
     def test_defense_download_name(self, md_name, expected):
         assert defense_download_name(md_name) == expected
 
-    def test_assemble_document_without_narrative(self):
-        doc = assemble_defense_document("## 🛡️ Detection & Response", None, title="APT29")
+    def test_companion_without_narrative(self):
+        companion = DefenseCompanion(
+            deterministic_md="## 🛡️ Detection & Response", title="APT29", filename="d.md"
+        )
+        doc = companion.download_md
         assert doc.startswith("# Detection & Response — APT29")
         assert "Detection & Response Reference" not in doc
 
-    def test_assemble_document_with_narrative(self):
-        doc = assemble_defense_document(
-            "## 🛡️ Detection & Response", "## Walkthrough\n\nStage 1.", title="APT29"
-        )
+    def test_companion_with_narrative(self):
+        companion = DefenseCompanion(
+            deterministic_md="## 🛡️ Detection & Response", title="APT29", filename="d.md"
+        ).with_narrative("## Walkthrough\n\nStage 1.")
+        doc = companion.download_md
         assert "## Walkthrough" in doc
         assert "## Detection & Response Reference" in doc
         # Narrative comes before the reference section.
         assert doc.index("## Walkthrough") < doc.index("Detection & Response Reference")
+
+    def test_replacing_the_narrative_keeps_everything_else(self):
+        original = DefenseCompanion(
+            deterministic_md="## Reference", title="APT29", filename="d.md"
+        ).with_narrative("## Old walk")
+        # A narrative that opens with its own document heading must not change
+        # the title the download is built with.
+        revised = original.with_narrative("# Detection & Response — Other\n\n## New walk")
+
+        assert revised.title == "APT29"
+        assert revised.filename == "d.md"
+        assert revised.deterministic_md == "## Reference"
+        assert revised.download_md.startswith("# Detection & Response — APT29\n")
+        assert revised.with_narrative(None).download_md == (
+            "# Detection & Response — APT29\n\n## Reference\n"
+        )
+
+    def test_companion_from_report_renders_the_deterministic_reference(self):
+        report = build_defense_report(
+            matrix="Enterprise", technique_ids=["T1059"], mitre_data=FakeMitreData()
+        )
+        companion = DefenseCompanion.from_report(report, title="APT29", filename="d.md")
+
+        assert companion.deterministic_md == defense_to_markdown(report)
+        assert companion.narrative_md is None
 
 
 class TestNarrativeMessages:

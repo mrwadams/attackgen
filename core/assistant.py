@@ -22,7 +22,6 @@ from typing import Any
 
 import streamlit as st
 
-from core.detections import assemble_defense_document, defense_title
 from core.llm import call_llm, call_llm_stream
 from core.response import clean_model_response, stream_filter_thinking
 from core.routes import ASSISTANT_PAGE, SCENARIO_PAGES, PageInfo, page_info
@@ -483,9 +482,9 @@ def apply_write_back(
 
     Writes through :class:`core.schemas.ResultKeys`, the keys
     ``core.scenario_page`` persists: ``text`` for the scenario; ``defense`` for
-    the Detection & Response companion, whose ``narrative_md`` is replaced and
-    whose ``download_md`` is rebuilt from it — the deterministic STIX reference
-    (``deterministic_md``) is carried over byte-for-byte, never regenerated.
+    the :class:`core.detections.DefenseCompanion`, whose narrative is replaced
+    — the deterministic STIX reference is carried over byte-for-byte, never
+    regenerated.
     The cross-page handoff keys are updated too, so the Assistant's own panels
     and a later chat turn's base move with the artifact.
     """
@@ -495,14 +494,9 @@ def apply_write_back(
         state[keys.text] = revised_text
         state[SCENARIO_TEXT_KEY] = revised_text
     elif artifact is Artifact.DEFENSE:
-        defense_state = dict(state.get(keys.defense) or {})
-        title = defense_title(defense_state.get("download_md", ""))
-        deterministic_md = defense_state.get("deterministic_md", "")
-        defense_state["narrative_md"] = revised_text
-        defense_state["download_md"] = assemble_defense_document(
-            deterministic_md, revised_text, title=title
-        )
-        state[keys.defense] = defense_state
+        defense = state.get(keys.defense)
+        if defense is not None:
+            state[keys.defense] = defense.with_narrative(revised_text)
         state[DEFENSE_NARRATIVE_KEY] = revised_text
     else:
         raise ValueError(f"unknown artifact: {artifact!r}")
@@ -552,7 +546,7 @@ def resolve_download_artifacts(
     scenario's originating page, so a download offered here is always the same
     file (same name, same content) the scenario page itself would offer.
     Returns only the artifacts that exist — e.g. no ``Artifact.DEFENSE`` entry
-    when no purple-team narrative was generated.
+    when the page has no Detection & Response companion.
     """
     state = st.session_state if session_state is None else session_state
     page_id = (scenario.meta or {}).get("page_id")
@@ -566,9 +560,9 @@ def resolve_download_artifacts(
     if filename and text:
         artifacts[Artifact.SCENARIO] = (filename, text)
 
-    defense_state = state.get(keys.defense)
-    if defense_state and defense_state.get("download_md"):
-        artifacts[Artifact.DEFENSE] = (defense_state["filename"], defense_state["download_md"])
+    defense = state.get(keys.defense)
+    if defense:
+        artifacts[Artifact.DEFENSE] = (defense.filename, defense.download_md)
 
     return artifacts
 
