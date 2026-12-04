@@ -546,7 +546,7 @@ def resolve_download_artifacts(
     scenario's originating page, so a download offered here is always the same
     file (same name, same content) the scenario page itself would offer.
     Returns only the artifacts that exist — e.g. no ``Artifact.DEFENSE`` entry
-    when no purple-team narrative was generated.
+    when the page has no Detection & Response companion.
     """
     state = st.session_state if session_state is None else session_state
     page_id = (scenario.meta or {}).get("page_id")

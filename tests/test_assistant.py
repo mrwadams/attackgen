@@ -519,6 +519,18 @@ class TestApplyWriteBack:
         assert defense.filename == "scn_detection.md"
         assert state["last_defense_narrative"] == "## New walkthrough"
 
+    def test_defense_artifact_leaves_a_page_without_a_companion_alone(self) -> None:
+        state = {"threat_group_scenario_defense": None}
+
+        apply_write_back(
+            page_id="threat_group",
+            artifact=Artifact.DEFENSE,
+            revised_text="## New walkthrough",
+            session_state=state,
+        )
+
+        assert state["threat_group_scenario_defense"] is None
+
     def test_unknown_artifact_raises(self) -> None:
         with pytest.raises(ValueError):
             apply_write_back(

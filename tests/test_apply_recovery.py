@@ -86,6 +86,8 @@ def _applied_result(fake_session_state, *, handoff_page: str = "threat_group") -
 
 def test_revert_restores_the_scenario_and_narrative_together(fake_session_state) -> None:
     _applied_result(fake_session_state)
+    refined = fake_session_state["threat_group_scenario_defense"]
+    assert refined.download_md == _REFINED_DOWNLOAD
 
     revert_to_original("threat_group")
 
