@@ -3,6 +3,11 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -235,3 +240,36 @@ def test_stash_run_id_swallows_missing_streamlit_context(
     monkeypatch.setattr(llm_module.st, "session_state", _Exploding())
     # Must not raise.
     llm_module._stash_run_id("some-run-id")
+
+
+def test_langchain_key_in_dotenv_does_not_turn_on_tracing(tmp_path) -> None:
+    """LiteLLM's DEV mode calls load_dotenv() at import, and under `python -c`
+    that searches the cwd. Importing core.llm from a cwd whose .env sets
+    LANGCHAIN_API_KEY must still leave tracing off, because core.llm defaults
+    LITELLM_MODE to PRODUCTION before importing LiteLLM."""
+    (tmp_path / ".env").write_text("LANGCHAIN_API_KEY=dotenv-langsmith-key\n")
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in {"LANGCHAIN_API_KEY", "LITELLM_MODE"}
+    }
+    env["PYTHONPATH"] = str(Path(llm_module.__file__).parent.parent)
+    probe = (
+        "import json, os, core.llm; "
+        "print(json.dumps([core.llm._langsmith_client is None, "
+        "os.getenv('LANGCHAIN_API_KEY'), os.getenv('LITELLM_MODE')]))"
+    )
+
+    out = subprocess.run(
+        [sys.executable, "-c", probe],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip().splitlines()[-1]
+
+    tracing_off, key, mode = json.loads(out)
+    assert tracing_off
+    assert key is None
+    assert mode == "PRODUCTION"

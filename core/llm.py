@@ -25,6 +25,13 @@ from collections.abc import Iterator
 # `litellm.suppress_debug_info = True` would take effect.
 logging.getLogger("LiteLLM").setLevel(logging.ERROR)
 
+# In its default DEV mode LiteLLM calls load_dotenv() at import, which finds the
+# repo's .env when the venv sits inside the repo. That would let a
+# LANGCHAIN_API_KEY in .env turn on tracing below, depending on where the venv
+# lives. PRODUCTION skips that load, so .env is read only where AttackGen loads
+# it (the Setup sidebar and mcp_server.py).
+os.environ.setdefault("LITELLM_MODE", "PRODUCTION")
+
 import litellm  # noqa: E402  (logger setup above must run first)
 import streamlit as st  # noqa: E402
 
