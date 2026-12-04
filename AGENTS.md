@@ -140,4 +140,4 @@ Loaded from `.env`:
 
 The MCP server loads the `.env` next to `mcp_server.py` at import, so it works from a clone or `pip install -e .` but not from a regular install, which reads only the process environment. Variables already set, such as those in an MCP client's `env` block, win over `.env`.
 
-`LANGCHAIN_API_KEY` is not read from `.env`. It goes in `.streamlit/secrets.toml`, which Streamlit loads at server start and copies into the environment before `core/llm.py` reads it at import, so it enables both tracing and the feedback widget (which reads `st.secrets`).
+`LANGCHAIN_API_KEY` is not read from `.env`. It goes in `.streamlit/secrets.toml`, which Streamlit loads at server start and copies into the environment before `core/llm.py` reads it at import, so it enables both tracing and the feedback widget (which reads `st.secrets`). `core/llm.py` defaults `LITELLM_MODE` to `PRODUCTION` before importing LiteLLM, which otherwise calls `load_dotenv()` at import, so `.env` is read only where AttackGen loads it.
