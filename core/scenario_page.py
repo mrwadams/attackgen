@@ -45,7 +45,7 @@ import re
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 
 import streamlit as st
@@ -532,6 +532,21 @@ def run_scenario_page(
         st.session_state[keys.request] = frozen
         return frozen
 
+    def on_current_model(request: ScenarioRequest) -> ScenarioRequest:
+        """Restamp a replayed request with the model the retry will run on."""
+        if request.identity is None:
+            return request
+        restamped = replace(
+            request,
+            identity=replace(
+                request.identity,
+                provider=st.session_state.get(PROVIDER_KEY),
+                model=st.session_state.get(MODEL_KEY),
+            ),
+        )
+        st.session_state[keys.request] = restamped
+        return restamped
+
     rendered = False
     if (clicked or regenerate) and ready:
         # Freeze every user-controlled value before any slow work starts. Page
@@ -539,10 +554,14 @@ def run_scenario_page(
         rendered = run_generation(freeze(current_request))
     elif retry_base:
         # Replay the captured request rather than the live widgets, so a retry
-        # regenerates the run the user actually asked for.
+        # regenerates the run the user actually asked for. The model is the one
+        # selected now, since changing it is often how the user fixes the
+        # failure, so the request is restamped to name it.
         persisted = st.session_state.get(keys.request)
         rendered = run_generation(
-            persisted if persisted is not None else freeze(current_request)
+            on_current_model(persisted)
+            if persisted is not None
+            else freeze(current_request)
         )
     elif retry_narrative:
         rendered = _retry_narrative(keys=keys, trace_name=trace_name)
@@ -618,9 +637,13 @@ def _generate_and_render(
                     BASE_PHASE, "error", "no scenario inputs were available"
                 )
                 raise _PhaseAborted
+            # Tag the trace with what was captured alongside the prompt, so a
+            # replayed AI-uplift prompt keeps its tag after the toggle moves.
             config = LLMConfig.from_session_state(
                 trace_name=trace_name,
-                trace_tags=trace_tags,
+                trace_tags=(
+                    request.identity.trace_tags if request.identity else trace_tags
+                ),
             )
 
             set_phase(status, "Generating base scenario")
