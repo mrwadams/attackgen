@@ -1,10 +1,10 @@
 import streamlit as st
 
-from core.apply_recovery import applied_caption, mark_applied, stash_pre_apply
 from core.assistant import (
     CLEANED_REPLY_KEY,
     CLEAR_BUTTON_KEY,
     Conversation,
+    applied_caption,
     apply_summary_note,
     apply_write_back,
     assistant_downloads,
@@ -25,8 +25,7 @@ setup = render_setup_sidebar()
 page_heading("AttackGen Assistant💬")
 
 
-# The scenario, its optional purple-team narrative and the metadata naming both
-# are handed over by core.scenario_page when a base scenario is persisted.
+# The Result handed off by core.scenario_page when a base scenario is persisted.
 scenario = scenario_handoff()
 
 if scenario is None:
@@ -37,11 +36,9 @@ if scenario is None:
 
 render_scenario_identity(scenario)
 
-page_id = (scenario.meta or {}).get("page_id")
-if page_id:
-    caption = applied_caption(page_id)
-    if caption:
-        st.caption(caption)
+caption = applied_caption(scenario.result)
+if caption:
+    st.caption(caption)
 
 target = choose_target(scenario)
 
@@ -120,18 +117,8 @@ if apply_clicked:
                     "The model returned an empty response, so nothing was applied. "
                     "Try again, or ask a follow-up question first."
                 )
-        elif not page_id:
-            with st.chat_message("assistant"):
-                st.error("No originating page was found, so nothing was applied.")
         else:
-            stash_pre_apply(page_id)
-            for artifact in applied:
-                apply_write_back(
-                    page_id=page_id,
-                    artifact=artifact.artifact,
-                    revised_text=artifact.text,
-                )
-            mark_applied(page_id)
+            apply_write_back(scenario, applied)
             conversation.append("assistant", apply_summary_note(applied))
             st.rerun()
 

@@ -23,17 +23,12 @@ from core.assistant import (
     APPLY_TRACE_TAGS,
     CLEANED_REPLY_KEY,
     CONVERSATIONS_KEY,
-    DEFENSE_NARRATIVE_KEY,
-    SCENARIO_FLAG_KEY,
-    SCENARIO_META_KEY,
-    SCENARIO_TEXT_KEY,
     AppliedArtifact,
     Artifact,
     AssistantScenario,
     Conversation,
     Target,
     apply_summary_note,
-    apply_write_back,
     build_apply_messages,
     build_assistant_messages,
     guard_applied_artifact,
@@ -46,6 +41,7 @@ from core.assistant import (
 )
 from core.detections import DefenseCompanion
 from core.request import Modifiers, Organisation, ScenarioRequest, SelectedEntity
+from core.result import Result, Results
 from core.routes import SCENARIO_PAGES, THREAT_GROUP_PAGE
 
 
@@ -79,22 +75,22 @@ def stub_streamlit(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return controls
 
 
-def _handoff(state: dict[str, Any]) -> None:
-    """Write the handoff a threat-group generation leaves behind."""
-    state[SCENARIO_FLAG_KEY] = True
-    state[SCENARIO_TEXT_KEY] = "# APT29 Scenario\n\nBody."
-    state[DEFENSE_NARRATIVE_KEY] = None
-    state[SCENARIO_META_KEY] = {
-        "page_id": "threat_group",
-        "filename": "AttackGen_APT29_Enterprise_20260908-093000.md",
-        "generated_at": "2026-09-08T09:30:00+00:00",
-        "request": ScenarioRequest(
-            matrix="Enterprise",
-            organisation=Organisation(industry="Finance / Banking", company_size="Medium"),
-            selected_entity=SelectedEntity(type="threat actor group", name="APT29"),
-            modifiers=Modifiers(purple_team_narrative=True),
-        ),
-    }
+def _handoff(state: dict[str, Any], *, page_id: str = "threat_group") -> None:
+    """Persist the Result a threat-group generation leaves behind."""
+    Results(state).persist(
+        Result(
+            page_id=page_id,
+            text="# APT29 Scenario\n\nBody.",
+            filename="AttackGen_APT29_Enterprise_20260908-093000.md",
+            request=ScenarioRequest(
+                matrix="Enterprise",
+                organisation=Organisation(industry="Finance / Banking", company_size="Medium"),
+                selected_entity=SelectedEntity(type="threat actor group", name="APT29"),
+                modifiers=Modifiers(purple_team_narrative=True),
+                captured_at="2026-09-08T09:30:00+00:00",
+            ),
+        )
+    )
 
 
 class TestHandoff:
@@ -116,20 +112,23 @@ class TestHandoff:
 
     def test_a_cleared_scenario_is_gone(self, fake_session_state) -> None:
         _handoff(fake_session_state)
-        fake_session_state[SCENARIO_FLAG_KEY] = False
+        Results(fake_session_state).clear("threat_group")
 
         assert scenario_handoff() is None
 
 
 def _second_handoff(state: dict[str, Any], *, page_id: str = "custom") -> None:
-    """Write the handoff a later generation leaves behind, replacing the first."""
-    state[SCENARIO_TEXT_KEY] = "# Second Scenario\n\nBody."
-    state[SCENARIO_META_KEY] = {
-        "page_id": page_id,
-        "filename": "AttackGen_Custom_Enterprise_20260908-101500.md",
-        "generated_at": "2026-09-08T10:15:00+00:00",
-        "request": ScenarioRequest(matrix="Enterprise"),
-    }
+    """Persist the Result a later generation leaves behind, taking the handoff."""
+    Results(state).persist(
+        Result(
+            page_id=page_id,
+            text="# Second Scenario\n\nBody.",
+            filename="AttackGen_Custom_Enterprise_20260908-101500.md",
+            request=ScenarioRequest(
+                matrix="Enterprise", captured_at="2026-09-08T10:15:00+00:00"
+            ),
+        )
+    )
 
 
 class TestConversation:
@@ -294,8 +293,7 @@ class TestNavigationSurfaces:
     def test_identity_without_a_known_origin_still_renders(
         self, fake_session_state, stub_streamlit
     ) -> None:
-        _handoff(fake_session_state)
-        fake_session_state[SCENARIO_META_KEY]["page_id"] = "gone"
+        _handoff(fake_session_state, page_id="gone")
 
         render_scenario_identity(scenario_handoff())
 
@@ -473,81 +471,21 @@ class TestGuardAppliedArtifact:
         assert guard_applied_artifact("Ok.") == "Ok."
 
 
-class TestApplyWriteBack:
-    def test_scenario_artifact_updates_page_state_and_handoff(self) -> None:
-        state = {"threat_group_scenario_text": "# Old", "last_scenario_text": "# Old"}
-
-        apply_write_back(
-            page_id="threat_group",
-            artifact=Artifact.SCENARIO,
-            revised_text="# New scenario",
-            session_state=state,
-        )
-
-        assert state["threat_group_scenario_text"] == "# New scenario"
-        assert state["last_scenario_text"] == "# New scenario"
-
-    def test_defense_artifact_replaces_narrative_and_rebuilds_download(self) -> None:
-        deterministic_md = "## 🛡️ Detection & Response\n\nSome reference."
-        state = {
-            "threat_group_scenario_defense": DefenseCompanion(
-                deterministic_md=deterministic_md,
-                title="AttackGen APT29 Enterprise",
-                filename="scn_detection.md",
-                narrative_md="## Old walkthrough",
-            ),
-            "last_defense_narrative": "## Old walkthrough",
-        }
-
-        apply_write_back(
-            page_id="threat_group",
-            artifact=Artifact.DEFENSE,
-            revised_text="## New walkthrough",
-            session_state=state,
-        )
-
-        defense = state["threat_group_scenario_defense"]
-        assert defense.narrative_md == "## New walkthrough"
-        assert "## New walkthrough" in defense.download_md
-        assert "## Old walkthrough" not in defense.download_md
-        # The deterministic STIX reference is carried over byte-for-byte.
-        assert deterministic_md in defense.download_md
-        assert defense.deterministic_md == deterministic_md
-        # The title is preserved in the new document.
-        assert "AttackGen APT29 Enterprise" in defense.download_md
-        # Filenames are untouched by an apply.
-        assert defense.filename == "scn_detection.md"
-        assert state["last_defense_narrative"] == "## New walkthrough"
-
-    def test_defense_artifact_leaves_a_page_without_a_companion_alone(self) -> None:
-        state = {"threat_group_scenario_defense": None}
-
-        apply_write_back(
-            page_id="threat_group",
-            artifact=Artifact.DEFENSE,
-            revised_text="## New walkthrough",
-            session_state=state,
-        )
-
-        assert state["threat_group_scenario_defense"] is None
-
-    def test_unknown_artifact_raises(self) -> None:
-        with pytest.raises(ValueError):
-            apply_write_back(
-                page_id="threat_group",
-                artifact="nope",
-                revised_text="x",
-                session_state={},
-            )
-
-
 class TestRunApply:
-    def _scenario(self, **overrides) -> AssistantScenario:
-        defaults = dict(
-            text="# Scenario", defense_narrative="## Narrative", meta={"page_id": "threat_group"}
+    def _scenario(self) -> AssistantScenario:
+        return AssistantScenario(
+            Result(
+                page_id="threat_group",
+                text="# Scenario",
+                filename="scn.md",
+                defense=DefenseCompanion(
+                    deterministic_md="...",
+                    title="scn",
+                    filename="scn_detection.md",
+                    narrative_md="## Narrative",
+                ),
+            )
         )
-        defaults.update(overrides)
-        return AssistantScenario(**defaults)
 
     def test_scenario_mode_makes_one_traced_call(
         self, fake_session_state, monkeypatch: pytest.MonkeyPatch
@@ -635,16 +573,18 @@ class TestApplySummaryNote:
 
 class TestResolveDownloadArtifacts:
     def test_returns_scenario_and_defense_when_both_persisted(self) -> None:
-        state = {
-            "threat_group_scenario_filename": "scn_20260908.md",
-            "threat_group_scenario_text": "# Scenario",
-            "threat_group_scenario_defense": DefenseCompanion(
-                deterministic_md="...", title="scn", filename="scn_20260908_detection.md"
-            ),
-        }
-        scenario = AssistantScenario(text="# Scenario", meta={"page_id": "threat_group"})
+        scenario = AssistantScenario(
+            Result(
+                page_id="threat_group",
+                text="# Scenario",
+                filename="scn_20260908.md",
+                defense=DefenseCompanion(
+                    deterministic_md="...", title="scn", filename="scn_20260908_detection.md"
+                ),
+            )
+        )
 
-        artifacts = resolve_download_artifacts(scenario, session_state=state)
+        artifacts = resolve_download_artifacts(scenario)
 
         assert artifacts[Artifact.SCENARIO] == ("scn_20260908.md", "# Scenario")
         assert artifacts[Artifact.DEFENSE] == (
@@ -652,17 +592,11 @@ class TestResolveDownloadArtifacts:
             "# Detection & Response — scn\n\n...\n",
         )
 
-    def test_no_page_id_returns_nothing(self) -> None:
-        scenario = AssistantScenario(text="# Scenario", meta={})
-        assert resolve_download_artifacts(scenario, session_state={}) == {}
-
     def test_no_defense_state_omits_it(self) -> None:
-        state = {
-            "threat_group_scenario_filename": "scn.md",
-            "threat_group_scenario_text": "# Scenario",
-        }
-        scenario = AssistantScenario(text="# Scenario", meta={"page_id": "threat_group"})
+        scenario = AssistantScenario(
+            Result(page_id="threat_group", text="# Scenario", filename="scn.md")
+        )
 
-        artifacts = resolve_download_artifacts(scenario, session_state=state)
+        artifacts = resolve_download_artifacts(scenario)
 
         assert artifacts == {Artifact.SCENARIO: ("scn.md", "# Scenario")}

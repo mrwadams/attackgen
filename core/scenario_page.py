@@ -19,11 +19,11 @@ summary and disables Generate until none remain — so a click is never spent
 discovering a predictable validation error, and no model call can start from an
 incomplete form.
 
-A persisted result belongs to its page for the lifetime of the session. Its
-keys are not widget keys, so navigating to the Assistant and back re-renders
-the same scenario, the same captured inputs and the same stable filenames; the
-result also stays put when the form is edited, and only an explicit Regenerate
-or Clear replaces or removes it.
+A persisted :class:`core.result.Result` belongs to its page for the lifetime
+of the session. It is not held in a widget key, so navigating to the Assistant
+and back re-renders the same scenario, the same captured inputs and the same
+stable filenames; the result also stays put when the form is edited, and only
+an explicit Regenerate or Clear replaces or removes it.
 
 Generation runs in phases, and only the *base* phase is allowed to fail the
 run. Once the base scenario and its deterministic exports are persisted, the
@@ -45,23 +45,12 @@ import re
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 import streamlit as st
 
-from core.apply_recovery import (
-    applied_caption,
-    forget_applies,
-    has_been_applied,
-    revert_to_original,
-)
-from core.assistant import (
-    DEFENSE_NARRATIVE_KEY,
-    SCENARIO_FLAG_KEY,
-    SCENARIO_META_KEY,
-    SCENARIO_TEXT_KEY,
-    render_assistant_link,
-)
+from core.assistant import applied_caption, render_assistant_link
 from core.detections import (
     DefenseCompanion,
     build_narrative_messages,
@@ -72,7 +61,8 @@ from core.llm import call_llm_stream
 from core.navigator import layer_filename, navigator_for_domain
 from core.request import RequestIdentity, ScenarioRequest
 from core.response import clean_model_response, stream_filter_thinking
-from core.schemas import MODEL_KEY, PROVIDER_KEY, LLMConfig, ResultKeys
+from core.result import Result, Results
+from core.schemas import MODEL_KEY, PROVIDER_KEY, LLMConfig
 from core.sidebar import SetupState
 from core.state import setup_was_restored_from_link
 from core.summary import (
@@ -121,6 +111,58 @@ _NARRATIVE_REASONS = {
     "stopped": "You skipped the purple-team narrative before it finished.",
     "interrupted": "The purple-team narrative didn't finish.",
 }
+
+
+@dataclass(frozen=True)
+class _RunKeys:
+    """The session-state keys that steer one page's generation runs.
+
+    The Result itself lives in :mod:`core.result`. These keys carry what a run
+    needs between script runs: the last request Generate froze, the current
+    phase failure, the narrative's in-flight marker and the action requests
+    the result controls raise. None of them are widget keys.
+    """
+
+    page_id: str
+
+    @property
+    def request(self) -> str:
+        """The request Generate last froze, which a base retry replays."""
+        return f"{self.page_id}_scenario_request"
+
+    @property
+    def status(self) -> str:
+        """The current phase failure, if any (see ``Status``)."""
+        return f"{self.page_id}_generation_status"
+
+    @property
+    def narrative_running(self) -> str:
+        """Set while the optional narrative streams; survives a torn-down run."""
+        return f"{self.page_id}_narrative_running"
+
+    @property
+    def narrative_stop(self) -> str:
+        return f"{self.page_id}_narrative_stop_requested"
+
+    @property
+    def retry_base(self) -> str:
+        return f"{self.page_id}_retry_base_requested"
+
+    @property
+    def retry_narrative(self) -> str:
+        return f"{self.page_id}_retry_narrative_requested"
+
+    @property
+    def regenerate(self) -> str:
+        return f"{self.page_id}_regenerate_requested"
+
+    @property
+    def clear(self) -> str:
+        return f"{self.page_id}_clear_requested"
+
+    @property
+    def revert(self) -> str:
+        return f"{self.page_id}_revert_requested"
 
 
 class _PhaseAborted(Exception):
@@ -396,8 +438,8 @@ def run_scenario_page(
     Enterprise.md"``); the markdown and layer downloads get a sanitised,
     timestamped variant so files are meaningful and unique across scenarios.
     """
-    keys = ResultKeys(page_id)
-    st.session_state.setdefault(keys.generated, False)
+    keys = _RunKeys(page_id)
+    results = Results(st.session_state)
 
     # A narrative still flagged in-flight belongs to a previous script run that
     # never finished it; settle that into a degraded status before rendering.
@@ -412,7 +454,7 @@ def run_scenario_page(
     if st.session_state.pop(keys.clear, False):
         _clear_result(keys)
     if st.session_state.pop(keys.revert, False):
-        revert_to_original(page_id)
+        results.revert(page_id)
 
     # Capture the current form once. The same request describes what *will* be
     # generated (the pre-flight summary), is frozen as the run's inputs when
@@ -471,7 +513,7 @@ def run_scenario_page(
             human_name=download_name,
             defense_narrative=defense_narrative,
         )
-        return bool(st.session_state.get(keys.generated))
+        return results.get(page_id) is not None
 
     def freeze(request: ScenarioRequest) -> ScenarioRequest:
         """Stamp the run's identity onto the captured request and persist it."""
@@ -503,38 +545,33 @@ def run_scenario_page(
             persisted if persisted is not None else freeze(current_request)
         )
     elif retry_narrative:
-        rendered = _retry_narrative(
-            keys=keys, trace_name=trace_name, download_name=download_name
-        )
+        rendered = _retry_narrative(keys=keys, trace_name=trace_name)
 
     # Re-render the persisted scenario on a plain rerun — after a download
-    # click, after a widget change, and (because none of these keys are widget
-    # keys) after navigating away to the Assistant and back. Without this the
-    # scenario and its downloads would vanish from a page that still holds them.
-    has_result = bool(
-        st.session_state.get(keys.generated) and st.session_state.get(keys.text)
-    )
-    if not rendered and has_result:
+    # click, after a widget change, and (because the Result is not held in a
+    # widget key) after navigating away to the Assistant and back. Without this
+    # the scenario and its downloads would vanish from a page that still holds
+    # them.
+    result = results.get(page_id)
+    if not rendered and result is not None:
         st.markdown("---")
-        _render_previous(
-            keys=keys, download_name=download_name, current_request=current_request
-        )
-    elif not rendered and not has_result:
+        _render_previous(result, current_request=current_request)
+    elif not rendered and result is None:
         _render_no_result_note()
 
     _render_recovery_notice(keys, slot=notice_slot)
 
     render_feedback_widget(
         key_prefix=page_id,
-        scenario_generated=st.session_state.get(keys.generated, False),
-        run_id=st.session_state.get(keys.run_id),
+        scenario_generated=result is not None,
+        run_id=result.run_id if result else None,
     )
 
 
 def _generate_and_render(
     *,
     request: ScenarioRequest,
-    keys: ResultKeys,
+    keys: _RunKeys,
     build_messages: Callable[[ScenarioRequest], list[Message] | None],
     build_layer: Callable[[ScenarioRequest], str | None] | None,
     build_defense: Callable[[ScenarioRequest], dict | None] | None,
@@ -544,6 +581,7 @@ def _generate_and_render(
     defense_narrative: bool,
 ) -> None:
     """Coordinate and expose each phase of a scenario generation."""
+    results = Results(st.session_state)
     started = _monotonic()
     stream_placeholder = st.empty()
     result_placeholder = st.empty()
@@ -625,43 +663,50 @@ def _generate_and_render(
             layer_json = build_layer(request) if build_layer else None
             layer_payload = (layer_json, layer_name) if layer_json else None
             defense_report = build_defense(request) if build_defense else None
-            defense_state = (
-                DefenseCompanion.from_report(
-                    defense_report,
-                    title=request_human_name.removesuffix(".md"),
-                    filename=defense_name,
-                )
-                if defense_report
-                else None
+            result = Result(
+                page_id=keys.page_id,
+                text=cleaned,
+                filename=md_name,
+                request=request,
+                layer=layer_payload,
+                defense=(
+                    DefenseCompanion.from_report(
+                        defense_report,
+                        title=request_human_name.removesuffix(".md"),
+                        filename=defense_name,
+                    )
+                    if defense_report
+                    else None
+                ),
+                # Kept so a narrative retry can rebuild its prompt from the
+                # same data, without re-deriving it from (possibly changed)
+                # widgets.
+                defense_report=defense_report,
+                # Pin the LangSmith run to *this* result, so rating a scenario
+                # after navigating (or after another page has generated) can't
+                # submit feedback against a different run.
+                run_id=st.session_state.get("run_id"),
             )
 
-            # This is the key phase boundary: persist the base result, exports,
-            # and Assistant handoff before starting optional model enrichment.
-            # Everything after this point can fail without costing the user the
-            # scenario they are already reading.
+            # This is the key phase boundary: persist the base result, its
+            # exports and the Assistant handoff before starting optional model
+            # enrichment. Everything after this point can fail without costing
+            # the user the scenario they are already reading.
             stream_placeholder.empty()
             st.markdown("---")
             if thinking:
                 with st.expander("View Model's Reasoning"):
                     st.markdown(thinking)
+            results.persist(result)
             with result_placeholder.container():
-                _persist_and_render(
-                    cleaned=cleaned,
-                    keys=keys,
-                    download_name=md_name,
-                    layer_payload=layer_payload,
-                    defense_state=defense_state,
-                    defense_report=defense_report,
-                )
+                _render_result(result, variant="current")
             base_persisted = True
 
             if defense_report and run_narrative:
                 set_phase(status, "Generating purple-team narrative")
                 enriched = _run_narrative_phase(
                     keys=keys,
-                    report=defense_report,
-                    scenario_text=cleaned,
-                    defense_state=defense_state,
+                    result=result,
                     trace_name=trace_name,
                     on_progress=lambda: set_phase(
                         status, "Generating purple-team narrative"
@@ -672,15 +717,7 @@ def _generate_and_render(
                     # render now that its optional companion is complete.
                     result_placeholder.empty()
                     with result_placeholder.container():
-                        _render_result(
-                            page_id=keys.page_id,
-                            cleaned=cleaned,
-                            file_name=md_name,
-                            layer_payload=layer_payload,
-                            defense_state=enriched,
-                            variant="current_enriched",
-                            request=request,
-                        )
+                        _render_result(enriched, variant="current_enriched")
 
             # A missing optional phase is a degraded success, not a failed run:
             # the status closes complete and the notice explains the gap.
@@ -708,12 +745,9 @@ def _generate_and_render(
     # Whether this run rendered anything is what matters, not whether the model
     # returned text: a stream that produced only reasoning tags, or failed after
     # partial output, leaves `scenario_text` set with nothing on the page.
-    if (
-        not base_persisted
-        and st.session_state.get(keys.generated)
-        and st.session_state.get(keys.text)
-    ):
-        _render_previous(keys=keys, download_name=human_name)
+    previous = results.get(keys.page_id)
+    if not base_persisted and previous is not None:
+        _render_previous(previous)
 
 
 # --- Optional narrative phase ------------------------------------------------
@@ -727,7 +761,7 @@ def _request_retry(request_key: str) -> None:
     st.session_state[request_key] = True
 
 
-def _settle_interrupted_narrative(keys: ResultKeys) -> None:
+def _settle_interrupted_narrative(keys: _RunKeys) -> None:
     """Turn a narrative left in flight by a torn-down run into a status record.
 
     Streamlit aborts the running script as soon as a rerun is queued — which is
@@ -746,7 +780,7 @@ def _settle_interrupted_narrative(keys: ResultKeys) -> None:
     )
 
 
-def _render_skip_control(keys: ResultKeys):
+def _render_skip_control(keys: _RunKeys):
     """Offer a way out of a slow or stalled optional phase.
 
     Clicking this queues a rerun, which tears down the in-flight narrative
@@ -775,19 +809,17 @@ def _render_skip_control(keys: ResultKeys):
 
 def _run_narrative_phase(
     *,
-    keys: ResultKeys,
-    report: dict,
-    scenario_text: str,
-    defense_state: DefenseCompanion,
+    keys: _RunKeys,
+    result: Result,
     trace_name: str,
     on_progress: Callable[[], None] | None = None,
-) -> DefenseCompanion | None:
-    """Run the optional narrative and merge it into the persisted companion.
+) -> Result | None:
+    """Run the optional narrative and attach it to ``result``.
 
-    Returns the enriched Detection & Response state on success. On failure —
-    error, skip, or no output — it returns ``None``, leaves the persisted base
-    result and deterministic companion exactly as they were, and records the
-    degraded status that drives the notice and its Retry action.
+    Returns the enriched Result on success. On failure — error, skip, or no
+    output — it returns ``None``, leaves the persisted Result exactly as it
+    was, and records the degraded status that drives the notice and its Retry
+    action.
     """
     st.session_state.pop(keys.narrative_stop, None)
     # Flag the phase in flight *before* the call, so a run torn down mid-stream
@@ -799,8 +831,8 @@ def _run_narrative_phase(
     # control is cleared on the same terms — only once the phase has settled,
     # so a run torn down mid-stream leaves it on screen for the rerun to replace.
     narrative_md, failure = _stream_defense_narrative(
-        report=report,
-        scenario_text=scenario_text,
+        report=result.defense_report,
+        scenario_text=result.text,
         trace_name=trace_name,
         stop_key=keys.narrative_stop,
         on_progress=on_progress,
@@ -812,17 +844,10 @@ def _run_narrative_phase(
         st.session_state[keys.status] = failure
         return None
 
-    enriched = defense_state.with_narrative(narrative_md)
-    st.session_state[keys.defense] = enriched
-    # Only refresh the Assistant's narrative while the handoff still points at
-    # this page -- the same ownership rule _persist_and_render and _clear_result
-    # use. A narrative retry can land after another page has generated, and must
-    # not pair its narrative with that page's scenario.
-    meta = st.session_state.get(SCENARIO_META_KEY) or {}
-    if meta.get("page_id") == keys.page_id:
-        st.session_state[DEFENSE_NARRATIVE_KEY] = narrative_md
     st.session_state.pop(keys.status, None)
-    return enriched
+    return Results(st.session_state).attach_narrative(
+        keys.page_id, narrative_md, generated_at=result.generated_at
+    )
 
 
 def _stream_defense_narrative(
@@ -896,31 +921,26 @@ def _stream_defense_narrative(
     return cleaned, None
 
 
-def _retry_narrative(*, keys: ResultKeys, trace_name: str, download_name: str) -> bool:
+def _retry_narrative(*, keys: _RunKeys, trace_name: str) -> bool:
     """Re-run only the narrative against the already-persisted base scenario.
 
     Nothing about the base is regenerated — no second base-scenario model call,
     no resampled techniques, no new filenames. Returns whether this rendered
     the (now enriched) result, so the caller doesn't render it twice.
     """
-    report = st.session_state.get(keys.defense_report)
-    scenario_text = st.session_state.get(keys.text)
-    defense_state = st.session_state.get(keys.defense)
-    if not (report and scenario_text and defense_state):
+    result = Results(st.session_state).get(keys.page_id)
+    if not (result and result.defense_report and result.defense):
         # Nothing to enrich — e.g. state was cleared since the notice rendered.
         st.session_state.pop(keys.status, None)
         return False
 
-    request = st.session_state.get(keys.request)
     started = _monotonic()
     phase = "Retrying purple-team narrative"
     try:
         with st.status(_elapsed_label(phase, started), expanded=True) as status:
             enriched = _run_narrative_phase(
                 keys=keys,
-                report=report,
-                scenario_text=scenario_text,
-                defense_state=defense_state,
+                result=result,
                 trace_name=trace_name,
                 on_progress=lambda: status.update(label=_elapsed_label(phase, started)),
             )
@@ -935,15 +955,7 @@ def _retry_narrative(*, keys: ResultKeys, trace_name: str, download_name: str) -
         if not enriched:
             return False
 
-        _render_result(
-            page_id=keys.page_id,
-            cleaned=scenario_text,
-            file_name=st.session_state.get(keys.filename) or download_name,
-            layer_payload=st.session_state.get(keys.layer),
-            defense_state=enriched,
-            variant="retry_enriched",
-            request=request,
-        )
+        _render_result(enriched, variant="retry_enriched")
         return True
     except Exception as e:
         if _is_script_control(e):
@@ -955,7 +967,7 @@ def _retry_narrative(*, keys: ResultKeys, trace_name: str, download_name: str) -
         return False
 
 
-def _render_recovery_notice(keys: ResultKeys, *, slot) -> None:
+def _render_recovery_notice(keys: _RunKeys, *, slot) -> None:
     """Explain the current phase failure and offer its focused retry.
 
     A missing optional narrative reads as a degraded success (warning, base
@@ -998,26 +1010,17 @@ def _request_flag(request_key: str) -> None:
     st.session_state[request_key] = True
 
 
-def _clear_result(keys: ResultKeys) -> None:
+def _clear_result(keys: _RunKeys) -> None:
     """Drop this page's result on an explicit request, leaving Setup intact.
 
-    Only the page's own result namespace (and the Assistant handoff, when it
-    still points here) is removed — provider, model, matrix, industry and size
-    are shared setup and survive, so starting a new scenario never means
-    reconfiguring the provider.
+    Only the page's own Result, its frozen request and phase status (and the
+    Assistant handoff, when it still points here) are removed — provider,
+    model, matrix, industry and size are shared setup and survive, so starting
+    a new scenario never means reconfiguring the provider.
     """
-    for key in keys.result_keys():
-        st.session_state.pop(key, None)
-    st.session_state[keys.generated] = False
-    meta = st.session_state.get(SCENARIO_META_KEY) or {}
-    if meta.get("page_id") == keys.page_id:
-        for key in (
-            SCENARIO_FLAG_KEY,
-            SCENARIO_TEXT_KEY,
-            DEFENSE_NARRATIVE_KEY,
-            SCENARIO_META_KEY,
-        ):
-            st.session_state.pop(key, None)
+    Results(st.session_state).clear(keys.page_id)
+    st.session_state.pop(keys.request, None)
+    st.session_state.pop(keys.status, None)
 
 
 def _render_modifier_controls(render_modifiers: Callable[[], None]) -> None:
@@ -1076,99 +1079,18 @@ def _render_no_result_note() -> None:
 # --- Rendering ---------------------------------------------------------------
 
 
-def _persist_and_render(
-    *,
-    cleaned: str,
-    keys: ResultKeys,
-    download_name: str,
-    layer_payload: tuple[str, str] | None,
-    defense_state: DefenseCompanion | None,
-    defense_report: dict | None,
-) -> None:
-    st.session_state[keys.generated] = True
-    st.session_state[keys.text] = cleaned
-    # A freshly generated result has never been through the Assistant's apply,
-    # so drop the previous result's apply-recovery state. Left behind, a
-    # Regenerate inherits the "Refined via the Assistant" caption, the layer's
-    # "not regenerated" notice, and a "Revert to original" that would replace
-    # the new scenario with the *old* one's pre-apply text.
-    forget_applies(keys.page_id)
-    st.session_state[keys.layer] = layer_payload
-    st.session_state[keys.filename] = download_name
-    st.session_state[keys.defense] = defense_state
-    # The structured report is kept so a narrative retry can rebuild its prompt
-    # from the same data, without re-deriving it from (possibly changed) widgets.
-    st.session_state[keys.defense_report] = defense_report
-    # Pin the LangSmith run to *this* result, so rating a scenario after
-    # navigating (or after another page has generated) can't submit feedback
-    # against a different run.
-    st.session_state[keys.run_id] = st.session_state.get("run_id")
-
-    request = st.session_state.get(keys.request)
-    # Cross-page handoff for the AttackGen Assistant chat page. The defense
-    # narrative rides along so the Assistant can refine it too; set it
-    # unconditionally (None when there's no narrative) so a stale one from an
-    # earlier generation can't linger after a plain-scenario regen. The metadata
-    # is what lets the Assistant name the scenario it is discussing and offer
-    # the route back to the page that produced it.
-    st.session_state[SCENARIO_FLAG_KEY] = True
-    st.session_state[SCENARIO_TEXT_KEY] = cleaned
-    st.session_state[DEFENSE_NARRATIVE_KEY] = (
-        defense_state.narrative_md if defense_state else None
-    )
-    st.session_state[SCENARIO_META_KEY] = {
-        "page_id": keys.page_id,
-        "filename": download_name,
-        "generated_at": request.captured_at if request else None,
-        "request": request,
-    }
-
-    _render_result(
-        page_id=keys.page_id,
-        cleaned=cleaned,
-        file_name=download_name,
-        layer_payload=layer_payload,
-        defense_state=defense_state,
-        variant="current",
-        request=request,
-    )
-
-
 def _render_previous(
-    *,
-    keys: ResultKeys,
-    download_name: str,
-    current_request: ScenarioRequest | None = None,
+    result: Result, *, current_request: ScenarioRequest | None = None
 ) -> None:
-    text = st.session_state.get(keys.text, "")
-    # Prefer the name fixed at generation time so it stays stable (and matches
-    # the layer) across the reruns a download click triggers.
-    file_name = st.session_state.get(keys.filename) or download_name
-    request = st.session_state.get(keys.request)
     st.markdown("Displaying previously generated scenario:")
     _render_result(
-        page_id=keys.page_id,
-        cleaned=text,
-        file_name=file_name,
-        layer_payload=st.session_state.get(keys.layer),
-        defense_state=st.session_state.get(keys.defense),
+        result,
         variant="previous",
-        request=request,
-        stale=inputs_changed(request, current_request),
+        stale=inputs_changed(result.request, current_request),
     )
 
 
-def _render_result(
-    *,
-    page_id: str,
-    cleaned: str,
-    file_name: str,
-    layer_payload: tuple[str, str] | None,
-    defense_state: DefenseCompanion | None,
-    variant: str,
-    request: ScenarioRequest | None = None,
-    stale: bool = False,
-) -> None:
+def _render_result(result: Result, *, variant: str, stale: bool = False) -> None:
     """Render the finished scenario, its companion, and the result actions.
 
     The order is fixed on purpose: what produced this result, a compact summary
@@ -1178,34 +1100,25 @@ def _render_result(
     ``variant`` ("current" / "previous" / …) namespaces the widget keys so a
     generation run and a plain rerun can't collide on a Streamlit widget key.
     """
-    _render_result_meta(request, stale=stale, page_id=page_id)
-    _render_summary_surface(cleaned)
-    if defense_state:
+    _render_result_meta(result, stale=stale)
+    _render_summary_surface(result.text)
+    if result.defense:
         scenario_tab, defense_tab = st.tabs(["📄 Scenario", "🛡️ Detection & Response"])
         with scenario_tab:
-            st.markdown(cleaned)
+            st.markdown(result.text)
         with defense_tab:
-            _render_defense_body(defense_state)
+            _render_defense_body(result.defense)
     else:
-        st.markdown(cleaned)
-    _render_result_actions(
-        page_id=page_id,
-        cleaned=cleaned,
-        file_name=file_name,
-        layer_payload=layer_payload,
-        defense_state=defense_state,
-        variant=variant,
-    )
+        st.markdown(result.text)
+    _render_result_actions(result, variant=variant)
 
 
-def _render_result_meta(
-    request: ScenarioRequest | None, *, stale: bool, page_id: str | None = None
-) -> None:
+def _render_result_meta(result: Result, *, stale: bool) -> None:
     """Say what produced this result, and whether the form has moved on."""
-    if page_id:
-        caption = applied_caption(page_id)
-        if caption:
-            st.caption(caption)
+    caption = applied_caption(result)
+    if caption:
+        st.caption(caption)
+    request = result.request
     if request is None:
         return
     line = summary_line(request)
@@ -1252,15 +1165,7 @@ def _render_summary_surface(cleaned: str) -> None:
             )
 
 
-def _render_result_actions(
-    *,
-    page_id: str,
-    cleaned: str,
-    file_name: str,
-    layer_payload: tuple[str, str] | None,
-    defense_state: DefenseCompanion | None,
-    variant: str,
-) -> None:
+def _render_result_actions(result: Result, *, variant: str) -> None:
     """One consistent home for every next step available on a result.
 
     Assistant handoff, all three downloads, regenerate and clear live together
@@ -1268,7 +1173,8 @@ def _render_result_actions(
     the same place whether the result was just generated or re-rendered after
     navigating back to the page.
     """
-    keys = ResultKeys(page_id)
+    page_id = result.page_id
+    keys = _RunKeys(page_id)
     st.markdown("**Next steps**")
     assistant_col, regenerate_col, clear_col = st.columns(3)
     with assistant_col:
@@ -1296,7 +1202,7 @@ def _render_result_actions(
             ),
         )
 
-    if has_been_applied(page_id):
+    if result.applied:
         st.button(
             "Revert to original",
             key=f"{page_id}_revert_{variant}",
@@ -1312,26 +1218,26 @@ def _render_result_actions(
     downloads: list[Callable[[], None]] = [
         lambda: st.download_button(
             label="Download Scenario",
-            data=cleaned,
-            file_name=file_name,
+            data=result.text,
+            file_name=result.filename,
             mime="text/markdown",
             key=f"{page_id}_download_{variant}",
         )
     ]
-    if layer_payload:
+    if result.layer:
         downloads.append(
             lambda: _render_layer_download(
-                layer_payload,
+                result.layer,
                 key=f"{page_id}_download_layer_{variant}",
-                applied=has_been_applied(page_id),
+                applied=result.applied,
             )
         )
-    if defense_state:
+    if result.defense:
         downloads.append(
             lambda: st.download_button(
                 label="Download Detection & Response",
-                data=defense_state.download_md,
-                file_name=defense_state.filename,
+                data=result.defense.download_md,
+                file_name=result.defense.filename,
                 mime="text/markdown",
                 key=f"{page_id}_download_defense_{variant}",
             )
@@ -1341,7 +1247,7 @@ def _render_result_actions(
             render()
 
 
-def _render_defense_body(defense_state: DefenseCompanion) -> None:
+def _render_defense_body(defense: DefenseCompanion) -> None:
     """Render the Detection & Response tab body.
 
     The optional narrative reads inline (it's the digestible walkthrough); the
@@ -1349,15 +1255,15 @@ def _render_defense_body(defense_state: DefenseCompanion) -> None:
     there's no narrative so the tab is never empty. The combined download lives
     in the shared result-action area below.
     """
-    narrative_md = defense_state.narrative_md
+    narrative_md = defense.narrative_md
     if narrative_md:
         st.markdown(narrative_md)
-    if defense_state.deterministic_md:
+    if defense.deterministic_md:
         with st.expander(
             "🛡️ Detection & Response reference (MITRE detection strategies & mitigations)",
             expanded=not narrative_md,
         ):
-            st.markdown(defense_state.deterministic_md)
+            st.markdown(defense.deterministic_md)
 
 
 def _render_layer_download(

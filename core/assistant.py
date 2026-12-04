@@ -8,15 +8,16 @@ scenario, and the "Back to scenario" route to the page that produced the one
 being discussed — are derived from the same registry the scenario coordinator
 links with (:mod:`core.routes`).
 
-The handoff itself is written by ``core.scenario_page`` when a base scenario is
-persisted, so the Assistant always has the scenario the user was reading, plus
-enough metadata to say *which* scenario that is.
+The Handoff is set by ``core.scenario_page`` when a base scenario is persisted
+(see :mod:`core.result`). It names a page, and the Assistant reads that page's
+Result, so it always discusses the scenario the page itself shows.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import datetime
 from enum import Enum
 from typing import Any
 
@@ -25,14 +26,10 @@ import streamlit as st
 from core.llm import call_llm, call_llm_stream
 from core.response import clean_model_response, stream_filter_thinking
 from core.routes import ASSISTANT_PAGE, SCENARIO_PAGES, PageInfo, page_info
-from core.schemas import LLMConfig, ResultKeys
+from core.result import Result, Results
+from core.schemas import LLMConfig
 from core.summary import summary_line
 
-# Session-state keys of the cross-page handoff.
-SCENARIO_FLAG_KEY = "last_scenario"
-SCENARIO_TEXT_KEY = "last_scenario_text"
-DEFENSE_NARRATIVE_KEY = "last_defense_narrative"
-SCENARIO_META_KEY = "last_scenario_meta"
 CLEANED_REPLY_KEY = "_last_assistant_cleaned"
 
 # Session-state key of the Assistant's conversations. Owned by
@@ -166,43 +163,38 @@ class Target(Enum):
 
 @dataclass(frozen=True)
 class AssistantScenario:
-    """The scenario the Assistant is working on, and where it came from.
+    """The Result the Assistant is working on, as the Assistant sees it."""
 
-    ``meta`` is the handoff metadata the coordinator writes: the originating
-    ``page_id``, the ``filename`` and ``generated_at`` of the result, and the
-    :class:`core.request.ScenarioRequest` that produced it under ``request``.
-    """
+    result: Result
 
-    text: str
-    defense_narrative: str | None = None
-    meta: dict[str, Any] | None = None
+    @property
+    def text(self) -> str:
+        return self.result.text
+
+    @property
+    def defense_narrative(self) -> str | None:
+        return self.result.narrative
 
     @property
     def origin(self) -> PageInfo | None:
         """The page that generated this scenario, when it is still known."""
-        meta = self.meta or {}
-        return page_info(str(meta.get("page_id", "")))
+        return page_info(self.result.page_id)
 
     @property
-    def identity(self) -> tuple[str, ...] | None:
-        """Which generated result this is, from the handoff metadata alone.
+    def identity(self) -> tuple[str, ...]:
+        """Which generated Result this is.
 
-        The coordinator stamps every persisted result with the page that
-        produced it and when it was generated, so two generations — on
-        different pages, or a regenerate on the same one — never share an
-        identity. ``None`` when the metadata carries neither.
+        Two generations — on different pages, or a regenerate on the same
+        one — never share a page and generation time, so they never share an
+        identity, while an Apply to the same Result keeps it.
         """
-        meta = self.meta or {}
-        parts = tuple(
-            str(meta.get(field) or "") for field in ("page_id", "generated_at", "filename")
-        )
-        return parts if any(parts) else None
+        result = self.result
+        return (result.page_id, result.generated_at or "", result.filename)
 
     @property
     def title(self) -> str:
         """A short human identity for the result, e.g. ``APT29 · Enterprise ATT&CK``."""
-        meta = self.meta or {}
-        line = summary_line(meta.get("request"))
+        line = summary_line(self.result.request)
         if line:
             return line
         origin = self.origin
@@ -210,20 +202,15 @@ class AssistantScenario:
 
 
 def scenario_handoff(session_state: Any | None = None) -> AssistantScenario | None:
-    """Resolve the scenario handed off by the last scenario generation.
+    """Resolve the Result the Handoff points at.
 
-    Returns ``None`` when no scenario has been generated in this session — the
-    Assistant's empty state, which offers the three ways to create one.
+    Returns ``None`` when there is none — no scenario generated yet, or the
+    one handed off has been cleared — the Assistant's empty state, which
+    offers the three ways to create one.
     """
     state = st.session_state if session_state is None else session_state
-    text = state.get(SCENARIO_TEXT_KEY) if state.get(SCENARIO_FLAG_KEY) else None
-    if not text:
-        return None
-    return AssistantScenario(
-        text=text,
-        defense_narrative=state.get(DEFENSE_NARRATIVE_KEY),
-        meta=state.get(SCENARIO_META_KEY) or {},
-    )
+    result = Results(state).handed_off()
+    return AssistantScenario(result) if result else None
 
 
 class Conversation:
@@ -472,34 +459,23 @@ def guard_applied_artifact(raw_text: str) -> str | None:
 
 
 def apply_write_back(
-    *,
-    page_id: str,
-    artifact: Artifact,
-    revised_text: str,
+    scenario: AssistantScenario,
+    applied: list[AppliedArtifact],
     session_state: Any | None = None,
 ) -> None:
-    """Write one revised artifact back to its page state and the Assistant handoff.
+    """Apply the revised artifacts to the Result the Assistant is discussing.
 
-    Writes through :class:`core.schemas.ResultKeys`, the keys
-    ``core.scenario_page`` persists: ``text`` for the scenario; ``defense`` for
-    the :class:`core.detections.DefenseCompanion`, whose narrative is replaced
-    — the deterministic STIX reference is carried over byte-for-byte, never
-    regenerated.
-    The cross-page handoff keys are updated too, so the Assistant's own panels
-    and a later chat turn's base move with the artifact.
+    One Apply for the whole set, so a combined revision is one point Revert to
+    original can undo. The Detection & Response companion keeps its
+    deterministic STIX reference byte-for-byte; only its narrative changes.
     """
     state = st.session_state if session_state is None else session_state
-    keys = ResultKeys(page_id)
-    if artifact is Artifact.SCENARIO:
-        state[keys.text] = revised_text
-        state[SCENARIO_TEXT_KEY] = revised_text
-    elif artifact is Artifact.DEFENSE:
-        defense = state.get(keys.defense)
-        if defense is not None:
-            state[keys.defense] = defense.with_narrative(revised_text)
-        state[DEFENSE_NARRATIVE_KEY] = revised_text
-    else:
-        raise ValueError(f"unknown artifact: {artifact!r}")
+    texts = {a.artifact: a.text for a in applied}
+    Results(state).apply(
+        scenario.result.page_id,
+        scenario=texts.get(Artifact.SCENARIO),
+        narrative=texts.get(Artifact.DEFENSE),
+    )
 
 
 def run_apply(
@@ -537,33 +513,18 @@ def apply_summary_note(applied: list[AppliedArtifact]) -> str:
     return f"✅ Applied changes to {' and '.join(labels)}."
 
 
-def resolve_download_artifacts(
-    scenario: AssistantScenario, session_state: Any | None = None
-) -> dict[Artifact, tuple[str, str]]:
+def resolve_download_artifacts(scenario: AssistantScenario) -> dict[Artifact, tuple[str, str]]:
     """Filenames + data for the downloads the Assistant page offers.
 
-    Reads the page-scoped keys ``core.scenario_page`` persists for the
-    scenario's originating page, so a download offered here is always the same
-    file (same name, same content) the scenario page itself would offer.
-    Returns only the artifacts that exist — e.g. no ``Artifact.DEFENSE`` entry
-    when the page has no Detection & Response companion.
+    Read from the Result itself, so a download offered here is always the same
+    file (same name, same content) the scenario page itself offers. Returns
+    only the artifacts that exist — no ``Artifact.DEFENSE`` entry when the
+    Result has no Detection & Response companion.
     """
-    state = st.session_state if session_state is None else session_state
-    page_id = (scenario.meta or {}).get("page_id")
-    artifacts: dict[Artifact, tuple[str, str]] = {}
-    if not page_id:
-        return artifacts
-
-    keys = ResultKeys(page_id)
-    filename = state.get(keys.filename)
-    text = state.get(keys.text)
-    if filename and text:
-        artifacts[Artifact.SCENARIO] = (filename, text)
-
-    defense = state.get(keys.defense)
-    if defense:
-        artifacts[Artifact.DEFENSE] = (defense.filename, defense.download_md)
-
+    result = scenario.result
+    artifacts = {Artifact.SCENARIO: (result.filename, result.text)}
+    if result.defense:
+        artifacts[Artifact.DEFENSE] = (result.defense.filename, result.defense.download_md)
     return artifacts
 
 
@@ -581,17 +542,37 @@ class AssistantDownload:
         return f"assistant_download_{self.filename}"
 
 
-def assistant_downloads(
-    scenario: AssistantScenario, target: Target, session_state: Any | None = None
-) -> list[AssistantDownload]:
+def assistant_downloads(scenario: AssistantScenario, target: Target) -> list[AssistantDownload]:
     """The downloads for ``target``'s artifacts that exist, in its order."""
-    artifacts = resolve_download_artifacts(scenario, session_state)
+    artifacts = resolve_download_artifacts(scenario)
     downloads = []
     for artifact in target.artifacts:
         if artifact in artifacts:
             filename, data = artifacts[artifact]
             downloads.append(AssistantDownload(artifact.download_label, data, filename))
     return downloads
+
+
+def _format_applied(value: str) -> str:
+    try:
+        parsed = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return str(value)
+    return parsed.strftime("%Y-%m-%d %H:%M UTC" if parsed.tzinfo else "%Y-%m-%d %H:%M")
+
+
+def applied_caption(result: Result) -> str | None:
+    """The "refined via the Assistant" caption, or ``None`` if never applied.
+
+    Shared by the scenario page's result and the Assistant page itself, so the
+    two always describe the same Apply in the same words.
+    """
+    if not result.applied_at:
+        return None
+    return (
+        "Refined via the AttackGen Assistant — last applied "
+        f"{_format_applied(result.applied_at)}."
+    )
 
 
 # --- Navigation surfaces -----------------------------------------------------
