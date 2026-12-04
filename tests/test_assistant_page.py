@@ -15,19 +15,15 @@ import pytest
 import streamlit as st
 from streamlit.testing.v1 import AppTest
 
-from core.assistant import (
-    DEFENSE_NARRATIVE_KEY,
-    SCENARIO_FLAG_KEY,
-    SCENARIO_META_KEY,
-    SCENARIO_TEXT_KEY,
-)
 from core.detections import DefenseCompanion
+from core.request import ScenarioRequest
+from core.result import HANDOFF_KEY, Original, Result
 from core.routes import ASSISTANT_PAGE
-from core.schemas import MODEL_KEY, PROVIDER_KEY, ResultKeys
+from core.schemas import MODEL_KEY, PROVIDER_KEY
 from core.sidebar import COMPANY_SIZES
 
 _PAGE = str(Path(__file__).resolve().parent.parent / ASSISTANT_PAGE.path)
-_KEYS = ResultKeys("threat_group")
+_RESULT_KEY = "threat_group_result"
 
 _SCENARIO = "# APT29 Scenario\n\nBody."
 _NARRATIVE = "## Detection walkthrough\n\nWatch the logs."
@@ -47,23 +43,23 @@ def _page(monkeypatch: pytest.MonkeyPatch, *, narrative: bool = True) -> AppTest
     at.session_state["industry"] = "Finance / Banking"
     at.session_state["company_size"] = COMPANY_SIZES[1]
 
-    at.session_state[SCENARIO_FLAG_KEY] = True
-    at.session_state[SCENARIO_TEXT_KEY] = _SCENARIO
-    at.session_state[DEFENSE_NARRATIVE_KEY] = _NARRATIVE if narrative else None
-    at.session_state[SCENARIO_META_KEY] = {
-        "page_id": "threat_group",
-        "filename": _SCENARIO_FILE,
-        "generated_at": "2026-09-08T09:30:00+00:00",
-    }
-    at.session_state[_KEYS.text] = _SCENARIO
-    at.session_state[_KEYS.filename] = _SCENARIO_FILE
-    if narrative:
-        at.session_state[_KEYS.defense] = DefenseCompanion(
-            deterministic_md="## Reference\n\nT1566",
-            title="APT29",
-            filename=_DEFENSE_FILE,
-            narrative_md=_NARRATIVE,
-        )
+    at.session_state[_RESULT_KEY] = Result(
+        page_id="threat_group",
+        text=_SCENARIO,
+        filename=_SCENARIO_FILE,
+        request=ScenarioRequest(captured_at="2026-09-08T09:30:00+00:00"),
+        defense=(
+            DefenseCompanion(
+                deterministic_md="## Reference\n\nT1566",
+                title="APT29",
+                filename=_DEFENSE_FILE,
+                narrative_md=_NARRATIVE,
+            )
+            if narrative
+            else None
+        ),
+    )
+    at.session_state[HANDOFF_KEY] = "threat_group"
     at.run()
     assert not at.exception
     return at
@@ -162,10 +158,11 @@ def test_each_target_chats_then_applies_and_stashes_the_original(monkeypatch, ca
 
     assert not at.exception
     assert case.note in _chat_text(at)
-    # The stash `revert_to_original` restores holds what the page generated.
-    assert at.session_state[_KEYS.pre_apply] == {"text": _SCENARIO, "narrative": _NARRATIVE}
-    assert at.session_state[_KEYS.text] == case.text_after_apply
-    assert at.session_state[_KEYS.defense].narrative_md == case.narrative_after_apply
+    result = at.session_state[_RESULT_KEY]
+    # The original Revert to original restores is what the page generated.
+    assert result.original == Original(_SCENARIO, _NARRATIVE)
+    assert result.text == case.text_after_apply
+    assert result.narrative == case.narrative_after_apply
 
 
 def test_without_a_narrative_only_the_scenario_is_offered(monkeypatch):

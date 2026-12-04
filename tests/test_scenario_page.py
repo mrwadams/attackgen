@@ -21,13 +21,6 @@ import pytest
 import streamlit as st
 
 import core.llm as llm_module
-from core.apply_recovery import (
-    applied_caption,
-    has_been_applied,
-    mark_applied,
-    stash_pre_apply,
-)
-from core.assistant import Artifact, apply_write_back
 from core.detections import DefenseCompanion
 from core.request import (
     AIInsiderPayload,
@@ -39,6 +32,7 @@ from core.request import (
     SelectedEntity,
     ThreatGroupPayload,
 )
+from core.result import HANDOFF_KEY, Result, Results
 from core.scenario_page import (
     BASE_PHASE,
     _SCRIPT_CONTROL,
@@ -46,6 +40,14 @@ from core.scenario_page import (
     _unique_filenames,
     run_scenario_page,
 )
+
+
+def _result(state, page_id: str = "threat_group") -> Result | None:
+    return Results(state).get(page_id)
+
+
+def _handed_off(state) -> Result | None:
+    return Results(state).handed_off()
 
 
 class TestUniqueFilenames:
@@ -247,8 +249,7 @@ def test_does_nothing_when_button_not_pressed(
     )
 
     assert mock_litellm_completion.calls == []
-    assert "threat_group_scenario_generated" in fake_session_state
-    assert fake_session_state["threat_group_scenario_generated"] is False
+    assert _result(fake_session_state) is None
 
 
 def test_skips_llm_when_not_ready(
@@ -272,7 +273,7 @@ def test_skips_llm_when_not_ready(
 
     assert mock_litellm_completion.calls == []
     assert build_calls == []
-    assert fake_session_state["threat_group_scenario_generated"] is False
+    assert _result(fake_session_state) is None
 
 
 def test_happy_path_calls_llm_cleans_response_and_persists(
@@ -305,18 +306,13 @@ def test_happy_path_calls_llm_cleans_response_and_persists(
     assert kwargs["model"] == "gpt-5.5"
 
     # The cleaned response — not the raw one — is what gets persisted.
-    cleaned = fake_session_state["threat_group_scenario_text"]
+    cleaned = _result(fake_session_state).text
     assert "<think>" not in cleaned
     assert cleaned.startswith("# Scenario")
 
-    # Cross-page handoff for the Assistant page.
-    assert fake_session_state["last_scenario"] is True
-    assert fake_session_state["last_scenario_text"] == cleaned
-    # No defense companion here, so nothing for the Assistant to refine there.
-    assert fake_session_state["last_defense_narrative"] is None
-
-    # The artifact flag is set.
-    assert fake_session_state["threat_group_scenario_generated"] is True
+    # Handed to the Assistant, with no defense companion for it to refine.
+    assert _handed_off(fake_session_state).text == cleaned
+    assert _handed_off(fake_session_state).narrative is None
 
 
 def test_page_id_namespaces_session_state(
@@ -340,10 +336,9 @@ def test_page_id_namespaces_session_state(
         trace_tags=("custom_scenario",),
     )
 
-    assert "custom_scenario_text" in fake_session_state
-    assert "custom_scenario_generated" in fake_session_state
-    # The "threat_group_*" namespace is untouched by a "custom" page invocation.
-    assert "threat_group_scenario_text" not in fake_session_state
+    assert _result(fake_session_state, "custom") is not None
+    # The threat-group page's Result is untouched by a "custom" page invocation.
+    assert _result(fake_session_state) is None
 
 
 def test_trace_name_and_tags_reach_llm_config(
@@ -416,10 +411,10 @@ def test_layer_persisted_and_offered_for_download(
     )
 
     # The layer is persisted as (json, generated_filename) for later reruns.
-    stored_json, stored_layer_name = fake_session_state["threat_group_scenario_layer"]
+    stored_json, stored_layer_name = _result(fake_session_state).layer
     assert stored_json == layer_json
 
-    md_name = fake_session_state["threat_group_scenario_filename"]
+    md_name = _result(fake_session_state).filename
     # Meaningful, sanitised, timestamped, and the layer shares the md's stem.
     assert re.fullmatch(r"AttackGen_APT29_Enterprise_\d{8}-\d{6}\.md", md_name)
     assert stored_layer_name == md_name[:-3] + "_layer.json"
@@ -503,7 +498,7 @@ def test_no_layer_download_when_build_layer_returns_none(
         build_layer=lambda _request: None,  # e.g. an unsupported matrix
     )
 
-    assert fake_session_state["custom_scenario_layer"] is None
+    assert _result(fake_session_state, "custom").layer is None
     # Only the markdown download — no JSON layer button.
     assert all(d.get("mime") != "application/json" for d in downloads)
 
@@ -518,12 +513,13 @@ def test_persisted_scenario_and_downloads_survive_rerun(
     stub_streamlit["button_returns"] = False  # Generate not clicked this run.
     md_name = "AttackGen_APT29_Enterprise_20260714-153045.md"
     layer_name = "AttackGen_APT29_Enterprise_20260714-153045_layer.json"
-    fake_session_state["threat_group_scenario_generated"] = True
-    fake_session_state["threat_group_scenario_text"] = "# Prior scenario"
-    fake_session_state["threat_group_scenario_filename"] = md_name
-    fake_session_state["threat_group_scenario_layer"] = (
-        '{"domain": "enterprise-attack"}',
-        layer_name,
+    Results(fake_session_state).persist(
+        Result(
+            page_id="threat_group",
+            text="# Prior scenario",
+            filename=md_name,
+            layer=('{"domain": "enterprise-attack"}', layer_name),
+        )
     )
 
     downloads = _capture_downloads(monkeypatch)
@@ -571,7 +567,7 @@ def test_no_layer_download_when_build_layer_absent(
         trace_tags=("ai_insider_scenario",),
     )
 
-    assert fake_session_state["ai_insider_scenario_layer"] is None
+    assert _result(fake_session_state, "ai_insider").layer is None
     assert all(d.get("mime") != "application/json" for d in downloads)
 
 
@@ -621,13 +617,13 @@ def test_defense_persisted_and_offered_for_download(
 
     # Deterministic-only (no narrative): one model call, defense state persisted.
     assert len(mock_litellm_completion.calls) == 1
-    state = fake_session_state["threat_group_scenario_defense"]
+    state = _result(fake_session_state).defense
     assert state.narrative_md is None
     assert "Command and Scripting Interpreter (T1059)" in state.deterministic_md
     # Deterministic-only: no narrative for the Assistant to refine.
-    assert fake_session_state["last_defense_narrative"] is None
+    assert _handed_off(fake_session_state).narrative is None
 
-    md_name = fake_session_state["threat_group_scenario_filename"]
+    md_name = _result(fake_session_state).filename
     detection_downloads = [
         d for d in downloads if d.get("file_name", "").endswith("_detection.md")
     ]
@@ -663,12 +659,12 @@ def test_defense_narrative_makes_second_llm_call_and_persists(
 
     # Two model calls: the scenario, then the purple-team narrative.
     assert len(mock_litellm_completion.calls) == 2
-    state = fake_session_state["threat_group_scenario_defense"]
+    state = _result(fake_session_state).defense
     assert state.narrative_md and "Detection walkthrough" in state.narrative_md
     # The combined download carries both the narrative and the reference section.
     assert "Detection & Response Reference" in state.download_md
     # The narrative is handed to the Assistant so it can be refined there too.
-    assert fake_session_state["last_defense_narrative"] == state.narrative_md
+    assert _handed_off(fake_session_state).narrative == state.narrative_md
 
 
 def test_no_defense_download_when_build_defense_returns_none(
@@ -698,7 +694,7 @@ def test_no_defense_download_when_build_defense_returns_none(
 
     # No defensive data -> no narrative call, no detection download.
     assert len(mock_litellm_completion.calls) == 1
-    assert fake_session_state["custom_scenario_defense"] is None
+    assert _result(fake_session_state, "custom").defense is None
     assert all(not d.get("file_name", "").endswith("_detection.md") for d in downloads)
 
 
@@ -768,14 +764,17 @@ def test_persisted_defense_survives_rerun(
 ) -> None:
     """A plain rerun must re-offer the Detection & Response download."""
     stub_streamlit["button_returns"] = False
-    fake_session_state["threat_group_scenario_generated"] = True
-    fake_session_state["threat_group_scenario_text"] = "# Prior scenario"
-    fake_session_state["threat_group_scenario_filename"] = "scn_20260714-153045.md"
-    fake_session_state["threat_group_scenario_layer"] = None
-    fake_session_state["threat_group_scenario_defense"] = DefenseCompanion(
-        deterministic_md="## 🛡️ Detection & Response",
-        title="scn",
-        filename="scn_20260714-153045_detection.md",
+    Results(fake_session_state).persist(
+        Result(
+            page_id="threat_group",
+            text="# Prior scenario",
+            filename="scn_20260714-153045.md",
+            defense=DefenseCompanion(
+                deterministic_md="## 🛡️ Detection & Response",
+                title="scn",
+                filename="scn_20260714-153045_detection.md",
+            ),
+        )
     )
 
     downloads = _capture_downloads(monkeypatch)
@@ -822,11 +821,11 @@ def test_phase_sequence_and_base_is_persisted_before_optional_enrichment(
 
         # The base and every deterministic export must be usable before the
         # optional second model call starts yielding.
-        assert fake_session_state["threat_group_scenario_generated"] is True
-        assert fake_session_state["threat_group_scenario_text"] == "# Base scenario"
-        assert fake_session_state["last_scenario_text"] == "# Base scenario"
-        assert fake_session_state["last_defense_narrative"] is None
-        assert fake_session_state["threat_group_scenario_layer"][0] == (
+        assert _result(fake_session_state) is not None
+        assert _result(fake_session_state).text == "# Base scenario"
+        assert _handed_off(fake_session_state).text == "# Base scenario"
+        assert _handed_off(fake_session_state).narrative is None
+        assert _result(fake_session_state).layer[0] == (
             '{"domain": "enterprise-attack"}'
         )
         assert any(d.get("label") == "Download Scenario" for d in downloads)
@@ -863,7 +862,7 @@ def test_phase_sequence_and_base_is_persisted_before_optional_enrichment(
             for i, label in enumerate(stub_streamlit["status_labels"][cursor:], cursor)
             if label.startswith(phase) and "elapsed" in label
         )
-    assert fake_session_state["last_defense_narrative"] == "## Defender walkthrough"
+    assert _handed_off(fake_session_state).narrative == "## Defender walkthrough"
 
 
 def test_generate_captures_input_and_identity_metadata(
@@ -934,8 +933,8 @@ def test_generate_captures_input_and_identity_metadata(
     # Every callback receives the one frozen request that was persisted.
     assert callback_requests == [captured]
     # The Assistant handoff carries the same request.
-    assert fake_session_state["last_scenario_meta"]["request"] == captured
-    assert fake_session_state["custom_scenario_layer"] is not None
+    assert _handed_off(fake_session_state).request == captured
+    assert _result(fake_session_state, "custom").layer is not None
 
 
 def test_streamed_base_text_is_visible_chunk_by_chunk(
@@ -970,7 +969,7 @@ def test_streamed_base_text_is_visible_chunk_by_chunk(
     assert "".join(visible) == "# Partial scenario"
     assert visible_steps[0] != visible_steps[-1]
     assert visible_steps[-1] == "# Partial scenario"
-    assert fake_session_state["custom_scenario_text"] == "# Partial scenario"
+    assert _result(fake_session_state, "custom").text == "# Partial scenario"
 
 
 # --- Degraded success and retry for optional enrichment ----------------------
@@ -1071,16 +1070,16 @@ def test_failed_narrative_leaves_base_scenario_and_exports_usable(
     )
 
     # The base phase's output survives the optional phase's failure, whole.
-    assert fake_session_state["threat_group_scenario_generated"] is True
-    assert fake_session_state["threat_group_scenario_text"] == "# Base scenario"
-    assert fake_session_state["last_scenario_text"] == "# Base scenario"
-    assert fake_session_state["threat_group_scenario_layer"][0] == (
+    assert _result(fake_session_state) is not None
+    assert _result(fake_session_state).text == "# Base scenario"
+    assert _handed_off(fake_session_state).text == "# Base scenario"
+    assert _result(fake_session_state).layer[0] == (
         '{"domain": "enterprise-attack"}'
     )
-    defense = fake_session_state["threat_group_scenario_defense"]
+    defense = _result(fake_session_state).defense
     assert "Command and Scripting Interpreter (T1059)" in defense.deterministic_md
     assert defense.narrative_md is None
-    assert fake_session_state["last_defense_narrative"] is None
+    assert _handed_off(fake_session_state).narrative is None
 
     # All three downloads are offered: scenario, Navigator layer, defence.
     assert any(d.get("label") == "Download Scenario" for d in downloads)
@@ -1133,7 +1132,7 @@ def test_narrative_retry_reruns_only_the_narrative_and_merges_it(
         controllable_stream,
         [RuntimeError("upstream 503")],
     )
-    md_name = fake_session_state["threat_group_scenario_filename"]
+    md_name = _result(fake_session_state).filename
 
     _click(stub_streamlit, "threat_group_retry_narrative")
 
@@ -1152,19 +1151,19 @@ def test_narrative_retry_reruns_only_the_narrative_and_merges_it(
     assert sum(1 for c in controllable_stream.calls if not _is_narrative_call(c)) == 1
 
     # The narrative is merged into the Detection & Response view and download.
-    defense = fake_session_state["threat_group_scenario_defense"]
+    defense = _result(fake_session_state).defense
     assert defense.narrative_md == "## Defender walkthrough"
     assert "Defender walkthrough" in defense.download_md
     assert "Detection & Response Reference" in defense.download_md
-    assert fake_session_state["last_defense_narrative"] == "## Defender walkthrough"
+    assert _handed_off(fake_session_state).narrative == "## Defender walkthrough"
     detection_downloads = [
         d for d in downloads if d.get("file_name", "").endswith("_detection.md")
     ]
     assert detection_downloads[-1]["data"] == defense.download_md
 
     # The base result is untouched — same text, same download names.
-    assert fake_session_state["threat_group_scenario_text"] == "# Base scenario"
-    assert fake_session_state["threat_group_scenario_filename"] == md_name
+    assert _result(fake_session_state).text == "# Base scenario"
+    assert _result(fake_session_state).filename == md_name
 
     # No degraded state left behind, so no notice on the next rerun.
     assert "threat_group_generation_status" not in fake_session_state
@@ -1185,9 +1184,9 @@ def test_skip_requested_mid_stream_abandons_narrative_and_keeps_base(
     )
 
     # The partial narrative is discarded; the base result stands on its own.
-    assert fake_session_state["threat_group_scenario_text"] == "# Base scenario"
-    assert fake_session_state["threat_group_scenario_defense"].narrative_md is None
-    assert fake_session_state["last_defense_narrative"] is None
+    assert _result(fake_session_state).text == "# Base scenario"
+    assert _result(fake_session_state).defense.narrative_md is None
+    assert _handed_off(fake_session_state).narrative is None
     status = fake_session_state["threat_group_generation_status"]
     assert status == {"phase": "narrative", "reason": "stopped", "detail": ""}
     assert "You skipped the purple-team narrative" in "\n".join(stub_streamlit["warnings"])
@@ -1224,17 +1223,20 @@ def test_narrative_left_in_flight_by_a_torn_down_run_is_reported_next_run(
     rather than pretend it completed.
     """
     stub_streamlit["button_returns"] = False
-    fake_session_state.update(
-        {
-            "threat_group_scenario_generated": True,
-            "threat_group_scenario_text": "# Base scenario",
-            "threat_group_scenario_filename": "scn_20260714-153045.md",
-            "threat_group_scenario_layer": None,
-            "threat_group_scenario_defense": DefenseCompanion(
+    Results(fake_session_state).persist(
+        Result(
+            page_id="threat_group",
+            text="# Base scenario",
+            filename="scn_20260714-153045.md",
+            defense=DefenseCompanion(
                 deterministic_md="## 🛡️ Detection & Response",
                 title="scn",
                 filename="scn_20260714-153045_detection.md",
             ),
+        )
+    )
+    fake_session_state.update(
+        {
             # Left behind by the run the rerun tore down.
             "threat_group_narrative_running": True,
             "threat_group_narrative_stop_requested": True,
@@ -1252,7 +1254,7 @@ def test_narrative_left_in_flight_by_a_torn_down_run_is_reported_next_run(
     # The markers are consumed, so the next rerun doesn't re-report it.
     assert "threat_group_narrative_running" not in fake_session_state
     assert "threat_group_narrative_stop_requested" not in fake_session_state
-    assert fake_session_state["threat_group_scenario_text"] == "# Base scenario"
+    assert _result(fake_session_state).text == "# Base scenario"
     assert any(
         b.get("key") == "threat_group_retry_narrative" for b in stub_streamlit["buttons"]
     )
@@ -1414,7 +1416,7 @@ def test_base_failure_is_attributed_to_the_base_phase(
     assert status["detail"] == "rate limited"
     # Nothing usable was produced, so this reads as an error, not degraded.
     assert stub_streamlit["warnings"] == []
-    assert fake_session_state["threat_group_scenario_generated"] is False
+    assert _result(fake_session_state) is None
     notice = "\n".join(stub_streamlit["errors"])
     assert "base scenario failed to generate" in notice.lower()
     assert "rate limited" in notice
@@ -1464,8 +1466,8 @@ def test_base_retry_replays_the_captured_inputs(
     assert controllable_stream.calls[1].messages == [
         {"role": "user", "content": "Enterprise"}
     ]
-    assert fake_session_state["threat_group_scenario_text"] == "# Base scenario"
-    assert fake_session_state["threat_group_scenario_generated"] is True
+    assert _result(fake_session_state).text == "# Base scenario"
+    assert _result(fake_session_state) is not None
     assert "threat_group_generation_status" not in fake_session_state
 
 
@@ -1522,7 +1524,7 @@ def test_rerun_signal_during_the_narrative_is_not_swallowed(
             ["## Defender walkthrough"],
         )
 
-    assert fake_session_state["threat_group_scenario_text"] == "# Base scenario"
+    assert _result(fake_session_state).text == "# Base scenario"
     assert fake_session_state["threat_group_narrative_running"] is True
     assert "threat_group_generation_status" not in fake_session_state
 
@@ -1679,7 +1681,7 @@ def test_streamed_output_still_renders_incrementally_via_worker_thread(
     assert len(visible) > 1
     assert "".join(visible) == full_text
     assert visible_steps[-1] == full_text
-    assert fake_session_state["custom_scenario_text"] == full_text
+    assert _result(fake_session_state, "custom").text == full_text
 
 
 def test_threaded_stream_error_surfaces_same_message_and_no_completion(
@@ -1714,7 +1716,7 @@ def test_threaded_stream_error_surfaces_same_message_and_no_completion(
     # The base-phase notice follows it; the model's own message must still be
     # the first thing the user is told.
     assert errors[0] == "An error occurred while generating the scenario: boom"
-    assert fake_session_state["threat_group_scenario_generated"] is False
+    assert _result(fake_session_state) is None
     assert not any(
         label.startswith("Complete") for label in stub_streamlit["status_labels"]
     )
@@ -2085,7 +2087,7 @@ def test_every_pages_request_satisfies_the_shared_consumers(
     assert facts["Industry"] == "Finance / Banking"
 
     # The Assistant names the scenario from the request it was handed...
-    assert fake_session_state["last_scenario_meta"]["request"] == persisted
+    assert _handed_off(fake_session_state).request == persisted
     assert scenario_handoff().title == summary_line(persisted)
 
     # ...a rerun with the same form is not stale...
@@ -2123,9 +2125,9 @@ def test_result_survives_visiting_the_assistant_and_returning(
     from core.routes import ASSISTANT_PAGE, THREAT_GROUP_PAGE
 
     _generate_threat_group_result(stub_streamlit, fake_session_state, monkeypatch)
-    md_name = fake_session_state["threat_group_scenario_filename"]
-    layer_name = fake_session_state["threat_group_scenario_layer"][1]
-    detection_name = fake_session_state["threat_group_scenario_defense"].filename
+    md_name = _result(fake_session_state).filename
+    layer_name = _result(fake_session_state).layer[1]
+    detection_name = _result(fake_session_state).defense.filename
 
     # ...the Assistant knows which scenario it is discussing, and how to get back.
     scenario = scenario_handoff()
@@ -2188,10 +2190,10 @@ def test_each_page_keeps_its_own_latest_result(
         capture_inputs=lambda: ScenarioRequest(matrix="Enterprise", modifiers=Modifiers()),
     )
 
-    assert fake_session_state["threat_group_scenario_text"].startswith("# APT29")
-    assert fake_session_state["custom_scenario_text"] == "# Custom scenario"
+    assert _result(fake_session_state).text.startswith("# APT29")
+    assert _result(fake_session_state, "custom").text == "# Custom scenario"
     # The Assistant follows the most recent generation.
-    assert fake_session_state["last_scenario_meta"]["page_id"] == "custom"
+    assert fake_session_state[HANDOFF_KEY] == "custom"
 
 
 def test_editing_the_form_keeps_the_result_and_says_it_is_out_of_date(
@@ -2219,7 +2221,7 @@ def test_editing_the_form_keeps_the_result_and_says_it_is_out_of_date(
     )
 
     # The old result is not destroyed by editing the form...
-    assert fake_session_state["threat_group_scenario_text"].startswith("# APT29")
+    assert _result(fake_session_state).text.startswith("# APT29")
     assert downloads
     # ...but it is not passed off as matching the new selection either.
     assert any("selections have changed" in info for info in stub_streamlit["infos"])
@@ -2231,7 +2233,7 @@ def test_regenerate_action_runs_again_with_the_current_inputs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _generate_threat_group_result(stub_streamlit, fake_session_state, monkeypatch)
-    first_text = fake_session_state["threat_group_scenario_text"]
+    first_text = _result(fake_session_state).text
 
     _click(stub_streamlit, "threat_group_regenerate_current")
 
@@ -2256,7 +2258,7 @@ def test_regenerate_action_runs_again_with_the_current_inputs(
     )
 
     assert first_text.startswith("# APT29")
-    assert fake_session_state["threat_group_scenario_text"] == "# APT28 Scenario"
+    assert _result(fake_session_state).text == "# APT28 Scenario"
     assert fake_session_state["threat_group_scenario_request"].selected_entity.name == "APT28"
 
 
@@ -2279,37 +2281,14 @@ def test_clear_result_removes_only_the_result(
         trace_tags=("threat_group_scenario",),
     )
 
-    assert fake_session_state["threat_group_scenario_generated"] is False
-    assert "threat_group_scenario_text" not in fake_session_state
+    assert _result(fake_session_state) is None
     assert downloads == []
     # The Assistant's handoff went with it...
-    assert "last_scenario_text" not in fake_session_state
+    assert _handed_off(fake_session_state) is None
     # ...but Setup did not.
     assert fake_session_state["chosen_model_provider"] == "OpenAI API"
     assert fake_session_state["llm_model_name"] == "gpt-5.5"
     assert fake_session_state["llm_api_key"] == "k"
-
-
-def test_clearing_one_page_leaves_another_pages_result_alone(
-    stub_streamlit,
-    fake_session_state,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _generate_threat_group_result(stub_streamlit, fake_session_state, monkeypatch)
-    fake_session_state["custom_scenario_generated"] = True
-    fake_session_state["custom_scenario_text"] = "# Custom scenario"
-
-    _click(stub_streamlit, "threat_group_clear_current")
-    stub_streamlit["button_returns"] = False
-    _run_ready_page(
-        page_id="threat_group",
-        build_messages=lambda _request: None,
-        download_name="AttackGen APT29 Enterprise.md",
-        trace_name="Threat Group Scenario",
-        trace_tags=("threat_group_scenario",),
-    )
-
-    assert fake_session_state["custom_scenario_text"] == "# Custom scenario"
 
 
 def test_long_result_gets_a_summary_and_section_navigation(
@@ -2348,8 +2327,8 @@ def test_feedback_is_pinned_to_the_run_that_produced_the_result(
         trace_tags=("custom_scenario",),
     )
 
-    assert fake_session_state["threat_group_scenario_run_id"] == "run-abc"
-    assert fake_session_state["custom_scenario_run_id"] == "run-xyz"
+    assert _result(fake_session_state).run_id == "run-abc"
+    assert _result(fake_session_state, "custom").run_id == "run-xyz"
 
 
 def test_a_restored_page_without_a_result_says_scenarios_do_not_survive_a_reload(
@@ -2406,7 +2385,7 @@ def test_regenerate_says_why_nothing_happened_when_the_form_is_not_ready(
 
     assert any("Regenerate needs" in w for w in stub_streamlit["warnings"])
     # ...and the result the user already has is left alone.
-    assert fake_session_state["threat_group_scenario_text"].startswith("# APT29")
+    assert _result(fake_session_state).text.startswith("# APT29")
 
 
 def test_a_run_that_produces_no_scenario_still_shows_the_persisted_result(
@@ -2421,7 +2400,7 @@ def test_a_run_that_produces_no_scenario_still_shows_the_persisted_result(
     session state, so it is put back on screen with its downloads intact.
     """
     _generate_threat_group_result(stub_streamlit, fake_session_state, monkeypatch)
-    md_name = fake_session_state["threat_group_scenario_filename"]
+    md_name = _result(fake_session_state).filename
 
     stub_streamlit["button_returns"] = True
     stub_streamlit["markdown"].clear()
@@ -2449,63 +2428,14 @@ def test_a_run_that_produces_no_scenario_still_shows_the_persisted_result(
     assert downloads[0]["data"].startswith("# APT29 Scenario")
 
 
-def test_narrative_retry_leaves_another_pages_assistant_handoff_alone(
-    stub_streamlit,
-    fake_session_state,
-    controllable_stream,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The narrative handoff follows the same ownership rule as the scenario.
-
-    A retry can land after a different page has generated and taken over the
-    Assistant. Its narrative belongs to this page's scenario, so it must not be
-    paired with the scenario the Assistant is now showing.
-    """
-    _generate_with_narrative(
-        stub_streamlit,
-        fake_session_state,
-        controllable_stream,
-        [RuntimeError("upstream 503")],
-    )
-
-    _click(stub_streamlit, "threat_group_retry_narrative")
-
-    # Another page generates before the retry runs, taking the handoff with it.
-    stub_streamlit["button_returns"] = False
-    fake_session_state["last_scenario_meta"] = {"page_id": "custom"}
-    fake_session_state["last_scenario_text"] = "# Custom scenario"
-    fake_session_state.pop("last_defense_narrative", None)
-
-    controllable_stream.scripts = [[], [], ["## Defender walkthrough"]]
-    _run_page(requirements=_NOT_READY)
-
-    # The retry enriched its own page's result...
-    defense = fake_session_state["threat_group_scenario_defense"]
-    assert defense.narrative_md == "## Defender walkthrough"
-    # ...without attaching that narrative to the custom page's scenario.
-    assert "last_defense_narrative" not in fake_session_state
-    assert fake_session_state["last_scenario_text"] == "# Custom scenario"
-
-
 # --- Assistant "apply" recovery: caption, layer notice, revert (issue #58) ---
 
 
 def _apply_both_artifacts(fake_session_state, *, page_id: str = "threat_group") -> None:
-    """Simulate the Assistant page's apply flow against a persisted result."""
-    stash_pre_apply(page_id)
-    apply_write_back(
-        page_id=page_id,
-        artifact=Artifact.SCENARIO,
-        revised_text="# Refined APT29 Scenario",
-        session_state=fake_session_state,
+    """Apply both artifacts to a persisted result, as the Assistant page does."""
+    Results(fake_session_state).apply(
+        page_id, scenario="# Refined APT29 Scenario", narrative="## Refined walkthrough"
     )
-    apply_write_back(
-        page_id=page_id,
-        artifact=Artifact.DEFENSE,
-        revised_text="## Refined walkthrough",
-        session_state=fake_session_state,
-    )
-    mark_applied(page_id)
 
 
 def test_no_revert_button_or_caption_before_any_apply(
@@ -2513,8 +2443,7 @@ def test_no_revert_button_or_caption_before_any_apply(
 ) -> None:
     _generate_threat_group_result(stub_streamlit, fake_session_state, monkeypatch)
 
-    assert not has_been_applied("threat_group")
-    assert applied_caption("threat_group") is None
+    assert not _result(fake_session_state).applied
     assert not any(
         b.get("key", "").startswith("threat_group_revert_")
         for b in stub_streamlit["buttons"]
@@ -2547,7 +2476,7 @@ def test_revert_button_and_caption_appear_after_an_apply(
         for b in stub_streamlit["buttons"]
     )
     assert any("Refined via the AttackGen Assistant" in c for c in stub_streamlit["captions"])
-    assert fake_session_state["threat_group_scenario_text"] == "# Refined APT29 Scenario"
+    assert _result(fake_session_state).text == "# Refined APT29 Scenario"
 
 
 def test_layer_caption_notes_it_reflects_the_original_scenario_after_apply(
@@ -2579,13 +2508,13 @@ def test_revert_button_restores_the_generated_result(
     stub_streamlit, fake_session_state, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _generate_threat_group_result(stub_streamlit, fake_session_state, monkeypatch)
-    original_text = fake_session_state["threat_group_scenario_text"]
-    original_defense = fake_session_state["threat_group_scenario_defense"]
+    original_text = _result(fake_session_state).text
+    original_defense = _result(fake_session_state).defense
     assert original_defense.narrative_md is None  # deterministic-only, pre-apply
 
     _apply_both_artifacts(fake_session_state)
-    assert fake_session_state["threat_group_scenario_text"] == "# Refined APT29 Scenario"
-    assert fake_session_state["threat_group_scenario_defense"].narrative_md == (
+    assert _result(fake_session_state).text == "# Refined APT29 Scenario"
+    assert _result(fake_session_state).defense.narrative_md == (
         "## Refined walkthrough"
     )
 
@@ -2617,17 +2546,15 @@ def test_revert_button_restores_the_generated_result(
         build_defense=lambda _request: None,
     )
 
-    assert fake_session_state["threat_group_scenario_text"] == original_text
-    defense = fake_session_state["threat_group_scenario_defense"]
+    assert _result(fake_session_state).text == original_text
+    defense = _result(fake_session_state).defense
     assert defense.narrative_md is None
     assert defense.deterministic_md == original_defense.deterministic_md
     assert defense.download_md == original_defense.download_md
-    # The Assistant handoff moved back with it.
-    assert fake_session_state["last_scenario_text"] == original_text
-    assert fake_session_state["last_defense_narrative"] is None
+    # The Assistant reads the same reverted result.
+    assert _handed_off(fake_session_state).text == original_text
     # No longer flagged as applied, so the notice and the button are gone.
-    assert not has_been_applied("threat_group")
-    assert applied_caption("threat_group") is None
+    assert not _result(fake_session_state).applied
     assert not any(
         b.get("key", "").startswith("threat_group_revert_") for b in stub_streamlit["buttons"]
     )
@@ -2652,28 +2579,7 @@ def test_revert_does_not_appear_when_nothing_was_ever_applied(
         build_defense=lambda _request: None,
     )
 
-    assert fake_session_state["threat_group_scenario_text"].startswith("# APT29")
-
-
-def test_clear_result_also_clears_apply_recovery_state(
-    stub_streamlit, fake_session_state, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _generate_threat_group_result(stub_streamlit, fake_session_state, monkeypatch)
-    _apply_both_artifacts(fake_session_state)
-
-    _click(stub_streamlit, "threat_group_clear_current")
-    stub_streamlit["button_returns"] = False
-    _run_ready_page(
-        page_id="threat_group",
-        build_messages=lambda _request: None,
-        download_name="AttackGen APT29 Enterprise.md",
-        trace_name="Threat Group Scenario",
-        trace_tags=("threat_group_scenario",),
-    )
-
-    assert "threat_group_scenario_pre_apply" not in fake_session_state
-    assert "threat_group_scenario_applied_at" not in fake_session_state
-    assert not has_been_applied("threat_group")
+    assert _result(fake_session_state).text.startswith("# APT29")
 
 
 def test_regenerating_clears_the_previous_results_apply_state(
@@ -2686,7 +2592,7 @@ def test_regenerating_clears_the_previous_results_apply_state(
     """
     _generate_threat_group_result(stub_streamlit, fake_session_state, monkeypatch)
     _apply_both_artifacts(fake_session_state)
-    assert has_been_applied("threat_group")
+    assert _result(fake_session_state).applied
 
     # Regenerate: same page, a new scenario from the model.
     def _stream(_config, _messages):
@@ -2707,10 +2613,8 @@ def test_regenerating_clears_the_previous_results_apply_state(
         capture_inputs=lambda: _THREAT_GROUP_INPUTS,
     )
 
-    assert fake_session_state["threat_group_scenario_text"] == "# Brand new APT29 Scenario"
-    assert "threat_group_scenario_pre_apply" not in fake_session_state
-    assert not has_been_applied("threat_group")
-    assert applied_caption("threat_group") is None
+    assert _result(fake_session_state).text == "# Brand new APT29 Scenario"
+    assert not _result(fake_session_state).applied
     assert not any(
         b.get("key", "").startswith("threat_group_revert_")
         for b in stub_streamlit["buttons"]

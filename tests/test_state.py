@@ -166,9 +166,8 @@ def test_generated_content_never_reaches_the_url(
         {
             "chosen_model_provider": "OpenAI API",
             "llm_model_name": "gpt-5.5",
-            "threat_group_scenario_text": "# Secret scenario",
-            "last_scenario_text": "# Secret scenario",
-            "last_scenario_meta": {"page_id": "threat_group"},
+            "threat_group_result": "# Secret scenario",
+            "assistant_handoff": "threat_group",
             "assistant_conversations": {
                 "scenario": ("threat_group", "", ""),
                 "targets": {"scenario": [{"role": "user", "content": "hello"}]},
