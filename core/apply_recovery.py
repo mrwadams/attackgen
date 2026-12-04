@@ -22,7 +22,6 @@ from core.assistant import (
     SCENARIO_META_KEY,
     SCENARIO_TEXT_KEY,
 )
-from core.detections import assemble_defense_document, defense_title
 from core.schemas import ResultKeys
 
 
@@ -37,10 +36,10 @@ def stash_pre_apply(page_id: str) -> None:
     keys = ResultKeys(page_id)
     if keys.pre_apply in st.session_state:
         return
-    defense_state = st.session_state.get(keys.defense) or {}
+    defense = st.session_state.get(keys.defense)
     st.session_state[keys.pre_apply] = {
         "text": st.session_state.get(keys.text),
-        "narrative": defense_state.get("narrative_md"),
+        "narrative": defense.narrative_md if defense else None,
     }
 
 
@@ -93,15 +92,9 @@ def revert_to_original(page_id: str) -> None:
     st.session_state[keys.text] = original_text
 
     original_narrative = stash.get("narrative")
-    defense_state = st.session_state.get(keys.defense)
-    if defense_state is not None:
-        defense_state = dict(defense_state)
-        title = defense_title(defense_state.get("download_md", ""))
-        defense_state["narrative_md"] = original_narrative
-        defense_state["download_md"] = assemble_defense_document(
-            defense_state.get("deterministic_md", ""), original_narrative, title=title
-        )
-        st.session_state[keys.defense] = defense_state
+    defense = st.session_state.get(keys.defense)
+    if defense is not None:
+        st.session_state[keys.defense] = defense.with_narrative(original_narrative)
 
     # Follow the same ownership rule the coordinator's persist and clear use:
     # only refresh the Assistant handoff while it still points at this page.

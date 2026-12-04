@@ -16,15 +16,21 @@ from core.apply_recovery import (
     revert_to_original,
     stash_pre_apply,
 )
+from core.detections import DefenseCompanion
 
 
 def test_stash_keeps_the_version_from_before_the_first_apply(fake_session_state) -> None:
     fake_session_state["threat_group_scenario_text"] = "# Original"
-    fake_session_state["threat_group_scenario_defense"] = {"narrative_md": "## Original walk"}
+    defense = DefenseCompanion(deterministic_md="## T1566", title="APT29", filename="d.md")
+    fake_session_state["threat_group_scenario_defense"] = defense.with_narrative(
+        "## Original walk"
+    )
     stash_pre_apply("threat_group")
 
     fake_session_state["threat_group_scenario_text"] = "# Refined once"
-    fake_session_state["threat_group_scenario_defense"] = {"narrative_md": "## Refined walk"}
+    fake_session_state["threat_group_scenario_defense"] = defense.with_narrative(
+        "## Refined walk"
+    )
     stash_pre_apply("threat_group")
 
     assert fake_session_state["threat_group_scenario_pre_apply"] == {
@@ -63,18 +69,15 @@ _REFINED_DOWNLOAD = (
 def _applied_result(fake_session_state, *, handoff_page: str = "threat_group") -> None:
     """A threat-group result generated without a narrative, then applied once."""
     fake_session_state["threat_group_scenario_text"] = "# Original"
-    fake_session_state["threat_group_scenario_defense"] = {
-        "deterministic_md": "## T1566 Phishing",
-        "narrative_md": None,
-        "download_md": _ORIGINAL_DOWNLOAD,
-    }
+    original = DefenseCompanion(
+        deterministic_md="## T1566 Phishing", title="APT29", filename="apt29_detection.md"
+    )
+    fake_session_state["threat_group_scenario_defense"] = original
     stash_pre_apply("threat_group")
     fake_session_state["threat_group_scenario_text"] = "# Refined"
-    fake_session_state["threat_group_scenario_defense"] = {
-        "deterministic_md": "## T1566 Phishing",
-        "narrative_md": "## Refined walk",
-        "download_md": _REFINED_DOWNLOAD,
-    }
+    fake_session_state["threat_group_scenario_defense"] = original.with_narrative(
+        "## Refined walk"
+    )
     mark_applied("threat_group")
     fake_session_state["last_scenario_meta"] = {"page_id": handoff_page}
     fake_session_state["last_scenario_text"] = "# Refined"
@@ -88,8 +91,8 @@ def test_revert_restores_the_scenario_and_narrative_together(fake_session_state)
 
     assert fake_session_state["threat_group_scenario_text"] == "# Original"
     defense = fake_session_state["threat_group_scenario_defense"]
-    assert defense["narrative_md"] is None
-    assert defense["download_md"] == _ORIGINAL_DOWNLOAD
+    assert defense.narrative_md is None
+    assert defense.download_md == _ORIGINAL_DOWNLOAD
     assert fake_session_state["last_scenario_text"] == "# Original"
     assert fake_session_state["last_defense_narrative"] is None
     assert "threat_group_scenario_pre_apply" not in fake_session_state

@@ -29,7 +29,7 @@ analytics arrive as plain dicts (key access). ``_field`` papers over both.
 
 from __future__ import annotations
 
-import re
+from dataclasses import dataclass, replace
 
 import streamlit as st
 
@@ -312,34 +312,48 @@ def defense_download_name(md_name: str) -> str:
     return f"{stem}_detection.md"
 
 
-def assemble_defense_document(
-    deterministic_md: str, narrative_md: str | None, *, title: str
-) -> str:
-    """Combine the narrative (if any) and the deterministic reference for download."""
-    parts = [f"# Detection & Response — {title}", ""]
-    if narrative_md:
-        parts += [narrative_md.strip(), "", "---", "", "## Detection & Response Reference", ""]
-    parts.append(deterministic_md.strip())
-    return "\n".join(parts).strip() + "\n"
+@dataclass(frozen=True)
+class DefenseCompanion:
+    """The Detection & Response download that accompanies one scenario.
 
-
-_TITLE_RE = re.compile(r"^# Detection & Response — (.+)$")
-
-
-def defense_title(download_md: str) -> str:
-    """Recover the ``title`` an already-assembled document was built with.
-
-    The title itself isn't persisted anywhere — only the assembled document is
-    — so reassembling one with a different narrative (the Assistant's apply
-    and revert) reads it back from the document's own first line rather than
-    re-deriving it. Returns ``""`` if the document doesn't start with the
-    expected header.
+    Holds the parts the document is built from — the deterministic STIX
+    reference, the optional purple-team narrative, the title and the filename —
+    and derives the assembled document from them, so replacing the narrative
+    (the narrative phase, the Assistant's apply and revert) never has to
+    rebuild or re-parse it. The deterministic reference is never regenerated.
     """
-    stripped = (download_md or "").strip()
-    if not stripped:
-        return ""
-    match = _TITLE_RE.match(stripped.splitlines()[0])
-    return match.group(1) if match else ""
+
+    deterministic_md: str
+    title: str
+    filename: str
+    narrative_md: str | None = None
+
+    @classmethod
+    def from_report(cls, report: dict, *, title: str, filename: str) -> DefenseCompanion:
+        """The deterministic-only companion for a structured defence report."""
+        return cls(
+            deterministic_md=defense_to_markdown(report), title=title, filename=filename
+        )
+
+    def with_narrative(self, narrative_md: str | None) -> DefenseCompanion:
+        """This companion with its narrative replaced (``None`` removes it)."""
+        return replace(self, narrative_md=narrative_md)
+
+    @property
+    def download_md(self) -> str:
+        """The narrative (if any) followed by the deterministic reference."""
+        parts = [f"# Detection & Response — {self.title}", ""]
+        if self.narrative_md:
+            parts += [
+                self.narrative_md.strip(),
+                "",
+                "---",
+                "",
+                "## Detection & Response Reference",
+                "",
+            ]
+        parts.append(self.deterministic_md.strip())
+        return "\n".join(parts).strip() + "\n"
 
 
 # ---------------------------------------------------------------------------

@@ -28,6 +28,7 @@ from core.apply_recovery import (
     stash_pre_apply,
 )
 from core.assistant import Artifact, apply_write_back
+from core.detections import DefenseCompanion
 from core.request import (
     AIInsiderPayload,
     CustomPayload,
@@ -621,8 +622,8 @@ def test_defense_persisted_and_offered_for_download(
     # Deterministic-only (no narrative): one model call, defense state persisted.
     assert len(mock_litellm_completion.calls) == 1
     state = fake_session_state["threat_group_scenario_defense"]
-    assert state["narrative_md"] is None
-    assert "Command and Scripting Interpreter (T1059)" in state["deterministic_md"]
+    assert state.narrative_md is None
+    assert "Command and Scripting Interpreter (T1059)" in state.deterministic_md
     # Deterministic-only: no narrative for the Assistant to refine.
     assert fake_session_state["last_defense_narrative"] is None
 
@@ -663,11 +664,11 @@ def test_defense_narrative_makes_second_llm_call_and_persists(
     # Two model calls: the scenario, then the purple-team narrative.
     assert len(mock_litellm_completion.calls) == 2
     state = fake_session_state["threat_group_scenario_defense"]
-    assert state["narrative_md"] and "Detection walkthrough" in state["narrative_md"]
+    assert state.narrative_md and "Detection walkthrough" in state.narrative_md
     # The combined download carries both the narrative and the reference section.
-    assert "Detection & Response Reference" in state["download_md"]
+    assert "Detection & Response Reference" in state.download_md
     # The narrative is handed to the Assistant so it can be refined there too.
-    assert fake_session_state["last_defense_narrative"] == state["narrative_md"]
+    assert fake_session_state["last_defense_narrative"] == state.narrative_md
 
 
 def test_no_defense_download_when_build_defense_returns_none(
@@ -771,12 +772,11 @@ def test_persisted_defense_survives_rerun(
     fake_session_state["threat_group_scenario_text"] = "# Prior scenario"
     fake_session_state["threat_group_scenario_filename"] = "scn_20260714-153045.md"
     fake_session_state["threat_group_scenario_layer"] = None
-    fake_session_state["threat_group_scenario_defense"] = {
-        "deterministic_md": "## 🛡️ Detection & Response",
-        "narrative_md": None,
-        "download_md": "# Detection & Response — scn\n\n## 🛡️ Detection & Response",
-        "filename": "scn_20260714-153045_detection.md",
-    }
+    fake_session_state["threat_group_scenario_defense"] = DefenseCompanion(
+        deterministic_md="## 🛡️ Detection & Response",
+        title="scn",
+        filename="scn_20260714-153045_detection.md",
+    )
 
     downloads = _capture_downloads(monkeypatch)
 
@@ -1078,8 +1078,8 @@ def test_failed_narrative_leaves_base_scenario_and_exports_usable(
         '{"domain": "enterprise-attack"}'
     )
     defense = fake_session_state["threat_group_scenario_defense"]
-    assert "Command and Scripting Interpreter (T1059)" in defense["deterministic_md"]
-    assert defense["narrative_md"] is None
+    assert "Command and Scripting Interpreter (T1059)" in defense.deterministic_md
+    assert defense.narrative_md is None
     assert fake_session_state["last_defense_narrative"] is None
 
     # All three downloads are offered: scenario, Navigator layer, defence.
@@ -1153,14 +1153,14 @@ def test_narrative_retry_reruns_only_the_narrative_and_merges_it(
 
     # The narrative is merged into the Detection & Response view and download.
     defense = fake_session_state["threat_group_scenario_defense"]
-    assert defense["narrative_md"] == "## Defender walkthrough"
-    assert "Defender walkthrough" in defense["download_md"]
-    assert "Detection & Response Reference" in defense["download_md"]
+    assert defense.narrative_md == "## Defender walkthrough"
+    assert "Defender walkthrough" in defense.download_md
+    assert "Detection & Response Reference" in defense.download_md
     assert fake_session_state["last_defense_narrative"] == "## Defender walkthrough"
     detection_downloads = [
         d for d in downloads if d.get("file_name", "").endswith("_detection.md")
     ]
-    assert detection_downloads[-1]["data"] == defense["download_md"]
+    assert detection_downloads[-1]["data"] == defense.download_md
 
     # The base result is untouched — same text, same download names.
     assert fake_session_state["threat_group_scenario_text"] == "# Base scenario"
@@ -1186,7 +1186,7 @@ def test_skip_requested_mid_stream_abandons_narrative_and_keeps_base(
 
     # The partial narrative is discarded; the base result stands on its own.
     assert fake_session_state["threat_group_scenario_text"] == "# Base scenario"
-    assert fake_session_state["threat_group_scenario_defense"]["narrative_md"] is None
+    assert fake_session_state["threat_group_scenario_defense"].narrative_md is None
     assert fake_session_state["last_defense_narrative"] is None
     status = fake_session_state["threat_group_generation_status"]
     assert status == {"phase": "narrative", "reason": "stopped", "detail": ""}
@@ -1230,12 +1230,11 @@ def test_narrative_left_in_flight_by_a_torn_down_run_is_reported_next_run(
             "threat_group_scenario_text": "# Base scenario",
             "threat_group_scenario_filename": "scn_20260714-153045.md",
             "threat_group_scenario_layer": None,
-            "threat_group_scenario_defense": {
-                "deterministic_md": "## 🛡️ Detection & Response",
-                "narrative_md": None,
-                "download_md": "# Detection & Response — scn",
-                "filename": "scn_20260714-153045_detection.md",
-            },
+            "threat_group_scenario_defense": DefenseCompanion(
+                deterministic_md="## 🛡️ Detection & Response",
+                title="scn",
+                filename="scn_20260714-153045_detection.md",
+            ),
             # Left behind by the run the rerun tore down.
             "threat_group_narrative_running": True,
             "threat_group_narrative_stop_requested": True,
@@ -2126,7 +2125,7 @@ def test_result_survives_visiting_the_assistant_and_returning(
     _generate_threat_group_result(stub_streamlit, fake_session_state, monkeypatch)
     md_name = fake_session_state["threat_group_scenario_filename"]
     layer_name = fake_session_state["threat_group_scenario_layer"][1]
-    detection_name = fake_session_state["threat_group_scenario_defense"]["filename"]
+    detection_name = fake_session_state["threat_group_scenario_defense"].filename
 
     # ...the Assistant knows which scenario it is discussing, and how to get back.
     scenario = scenario_handoff()
@@ -2482,7 +2481,7 @@ def test_narrative_retry_leaves_another_pages_assistant_handoff_alone(
 
     # The retry enriched its own page's result...
     defense = fake_session_state["threat_group_scenario_defense"]
-    assert defense["narrative_md"] == "## Defender walkthrough"
+    assert defense.narrative_md == "## Defender walkthrough"
     # ...without attaching that narrative to the custom page's scenario.
     assert "last_defense_narrative" not in fake_session_state
     assert fake_session_state["last_scenario_text"] == "# Custom scenario"
@@ -2582,11 +2581,11 @@ def test_revert_button_restores_the_generated_result(
     _generate_threat_group_result(stub_streamlit, fake_session_state, monkeypatch)
     original_text = fake_session_state["threat_group_scenario_text"]
     original_defense = fake_session_state["threat_group_scenario_defense"]
-    assert original_defense["narrative_md"] is None  # deterministic-only, pre-apply
+    assert original_defense.narrative_md is None  # deterministic-only, pre-apply
 
     _apply_both_artifacts(fake_session_state)
     assert fake_session_state["threat_group_scenario_text"] == "# Refined APT29 Scenario"
-    assert fake_session_state["threat_group_scenario_defense"]["narrative_md"] == (
+    assert fake_session_state["threat_group_scenario_defense"].narrative_md == (
         "## Refined walkthrough"
     )
 
@@ -2620,9 +2619,9 @@ def test_revert_button_restores_the_generated_result(
 
     assert fake_session_state["threat_group_scenario_text"] == original_text
     defense = fake_session_state["threat_group_scenario_defense"]
-    assert defense["narrative_md"] is None
-    assert defense["deterministic_md"] == original_defense["deterministic_md"]
-    assert defense["download_md"] == original_defense["download_md"]
+    assert defense.narrative_md is None
+    assert defense.deterministic_md == original_defense.deterministic_md
+    assert defense.download_md == original_defense.download_md
     # The Assistant handoff moved back with it.
     assert fake_session_state["last_scenario_text"] == original_text
     assert fake_session_state["last_defense_narrative"] is None

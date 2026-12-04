@@ -44,6 +44,7 @@ from core.assistant import (
     scenario_handoff,
     stream_assistant_reply,
 )
+from core.detections import DefenseCompanion
 from core.request import Modifiers, Organisation, ScenarioRequest, SelectedEntity
 from core.routes import SCENARIO_PAGES, THREAT_GROUP_PAGE
 
@@ -489,16 +490,12 @@ class TestApplyWriteBack:
     def test_defense_artifact_replaces_narrative_and_rebuilds_download(self) -> None:
         deterministic_md = "## 🛡️ Detection & Response\n\nSome reference."
         state = {
-            "threat_group_scenario_defense": {
-                "deterministic_md": deterministic_md,
-                "narrative_md": "## Old walkthrough",
-                "download_md": (
-                    "# Detection & Response — AttackGen APT29 Enterprise\n\n"
-                    "## Old walkthrough\n\n---\n\n## Detection & Response Reference\n\n"
-                    + deterministic_md
-                ),
-                "filename": "scn_detection.md",
-            },
+            "threat_group_scenario_defense": DefenseCompanion(
+                deterministic_md=deterministic_md,
+                title="AttackGen APT29 Enterprise",
+                filename="scn_detection.md",
+                narrative_md="## Old walkthrough",
+            ),
             "last_defense_narrative": "## Old walkthrough",
         }
 
@@ -510,16 +507,16 @@ class TestApplyWriteBack:
         )
 
         defense = state["threat_group_scenario_defense"]
-        assert defense["narrative_md"] == "## New walkthrough"
-        assert "## New walkthrough" in defense["download_md"]
-        assert "## Old walkthrough" not in defense["download_md"]
+        assert defense.narrative_md == "## New walkthrough"
+        assert "## New walkthrough" in defense.download_md
+        assert "## Old walkthrough" not in defense.download_md
         # The deterministic STIX reference is carried over byte-for-byte.
-        assert deterministic_md in defense["download_md"]
-        assert defense["deterministic_md"] == deterministic_md
-        # The title recovered from the old document is preserved in the new one.
-        assert "AttackGen APT29 Enterprise" in defense["download_md"]
+        assert deterministic_md in defense.download_md
+        assert defense.deterministic_md == deterministic_md
+        # The title is preserved in the new document.
+        assert "AttackGen APT29 Enterprise" in defense.download_md
         # Filenames are untouched by an apply.
-        assert defense["filename"] == "scn_detection.md"
+        assert defense.filename == "scn_detection.md"
         assert state["last_defense_narrative"] == "## New walkthrough"
 
     def test_unknown_artifact_raises(self) -> None:
@@ -629,10 +626,9 @@ class TestResolveDownloadArtifacts:
         state = {
             "threat_group_scenario_filename": "scn_20260908.md",
             "threat_group_scenario_text": "# Scenario",
-            "threat_group_scenario_defense": {
-                "filename": "scn_20260908_detection.md",
-                "download_md": "# Detection & Response — scn\n\n...",
-            },
+            "threat_group_scenario_defense": DefenseCompanion(
+                deterministic_md="...", title="scn", filename="scn_20260908_detection.md"
+            ),
         }
         scenario = AssistantScenario(text="# Scenario", meta={"page_id": "threat_group"})
 
@@ -641,7 +637,7 @@ class TestResolveDownloadArtifacts:
         assert artifacts[Artifact.SCENARIO] == ("scn_20260908.md", "# Scenario")
         assert artifacts[Artifact.DEFENSE] == (
             "scn_20260908_detection.md",
-            "# Detection & Response — scn\n\n...",
+            "# Detection & Response — scn\n\n...\n",
         )
 
     def test_no_page_id_returns_nothing(self) -> None:

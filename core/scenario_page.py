@@ -63,10 +63,9 @@ from core.assistant import (
     render_assistant_link,
 )
 from core.detections import (
-    assemble_defense_document,
+    DefenseCompanion,
     build_narrative_messages,
     defense_download_name,
-    defense_to_markdown,
 )
 from core.feedback import render_feedback_widget
 from core.llm import call_llm_stream
@@ -626,10 +625,14 @@ def _generate_and_render(
             layer_json = build_layer(request) if build_layer else None
             layer_payload = (layer_json, layer_name) if layer_json else None
             defense_report = build_defense(request) if build_defense else None
-            defense_state = _build_defense_state(
-                report=defense_report,
-                defense_name=defense_name,
-                human_name=request_human_name,
+            defense_state = (
+                DefenseCompanion.from_report(
+                    defense_report,
+                    title=request_human_name.removesuffix(".md"),
+                    filename=defense_name,
+                )
+                if defense_report
+                else None
             )
 
             # This is the key phase boundary: persist the base result, exports,
@@ -659,7 +662,6 @@ def _generate_and_render(
                     report=defense_report,
                     scenario_text=cleaned,
                     defense_state=defense_state,
-                    human_name=request_human_name,
                     trace_name=trace_name,
                     on_progress=lambda: set_phase(
                         status, "Generating purple-team narrative"
@@ -712,40 +714,6 @@ def _generate_and_render(
         and st.session_state.get(keys.text)
     ):
         _render_previous(keys=keys, download_name=human_name)
-
-
-def _build_defense_state(
-    *,
-    report: dict | None,
-    defense_name: str,
-    human_name: str,
-) -> dict | None:
-    """Build the deterministic companion state without making an LLM call."""
-    if not report:
-        return None
-    deterministic_md = defense_to_markdown(report)
-    title = human_name[:-3] if human_name.endswith(".md") else human_name
-    download_md = assemble_defense_document(deterministic_md, None, title=title)
-    return {
-        "deterministic_md": deterministic_md,
-        "narrative_md": None,
-        "download_md": download_md,
-        "filename": defense_name,
-    }
-
-
-def _add_narrative_to_defense_state(
-    *, defense_state: dict | None, narrative_md: str, human_name: str
-) -> dict:
-    """Return a companion state enriched with the completed narrative."""
-    state = dict(defense_state or {})
-    deterministic_md = state.get("deterministic_md", "")
-    title = human_name[:-3] if human_name.endswith(".md") else human_name
-    state["narrative_md"] = narrative_md
-    state["download_md"] = assemble_defense_document(
-        deterministic_md, narrative_md, title=title
-    )
-    return state
 
 
 # --- Optional narrative phase ------------------------------------------------
@@ -810,11 +778,10 @@ def _run_narrative_phase(
     keys: ResultKeys,
     report: dict,
     scenario_text: str,
-    defense_state: dict | None,
-    human_name: str,
+    defense_state: DefenseCompanion,
     trace_name: str,
     on_progress: Callable[[], None] | None = None,
-) -> dict | None:
+) -> DefenseCompanion | None:
     """Run the optional narrative and merge it into the persisted companion.
 
     Returns the enriched Detection & Response state on success. On failure —
@@ -845,11 +812,7 @@ def _run_narrative_phase(
         st.session_state[keys.status] = failure
         return None
 
-    enriched = _add_narrative_to_defense_state(
-        defense_state=defense_state,
-        narrative_md=narrative_md,
-        human_name=human_name,
-    )
+    enriched = defense_state.with_narrative(narrative_md)
     st.session_state[keys.defense] = enriched
     # Only refresh the Assistant's narrative while the handoff still points at
     # this page -- the same ownership rule _persist_and_render and _clear_result
@@ -949,7 +912,6 @@ def _retry_narrative(*, keys: ResultKeys, trace_name: str, download_name: str) -
         return False
 
     request = st.session_state.get(keys.request)
-    human_name = _request_download_name(request) or download_name
     started = _monotonic()
     phase = "Retrying purple-team narrative"
     try:
@@ -959,7 +921,6 @@ def _retry_narrative(*, keys: ResultKeys, trace_name: str, download_name: str) -
                 report=report,
                 scenario_text=scenario_text,
                 defense_state=defense_state,
-                human_name=human_name,
                 trace_name=trace_name,
                 on_progress=lambda: status.update(label=_elapsed_label(phase, started)),
             )
@@ -1121,7 +1082,7 @@ def _persist_and_render(
     keys: ResultKeys,
     download_name: str,
     layer_payload: tuple[str, str] | None,
-    defense_state: dict | None,
+    defense_state: DefenseCompanion | None,
     defense_report: dict | None,
 ) -> None:
     st.session_state[keys.generated] = True
@@ -1153,7 +1114,7 @@ def _persist_and_render(
     st.session_state[SCENARIO_FLAG_KEY] = True
     st.session_state[SCENARIO_TEXT_KEY] = cleaned
     st.session_state[DEFENSE_NARRATIVE_KEY] = (
-        defense_state.get("narrative_md") if defense_state else None
+        defense_state.narrative_md if defense_state else None
     )
     st.session_state[SCENARIO_META_KEY] = {
         "page_id": keys.page_id,
@@ -1203,7 +1164,7 @@ def _render_result(
     cleaned: str,
     file_name: str,
     layer_payload: tuple[str, str] | None,
-    defense_state: dict | None,
+    defense_state: DefenseCompanion | None,
     variant: str,
     request: ScenarioRequest | None = None,
     stale: bool = False,
@@ -1297,7 +1258,7 @@ def _render_result_actions(
     cleaned: str,
     file_name: str,
     layer_payload: tuple[str, str] | None,
-    defense_state: dict | None,
+    defense_state: DefenseCompanion | None,
     variant: str,
 ) -> None:
     """One consistent home for every next step available on a result.
@@ -1369,8 +1330,8 @@ def _render_result_actions(
         downloads.append(
             lambda: st.download_button(
                 label="Download Detection & Response",
-                data=defense_state["download_md"],
-                file_name=defense_state["filename"],
+                data=defense_state.download_md,
+                file_name=defense_state.filename,
                 mime="text/markdown",
                 key=f"{page_id}_download_defense_{variant}",
             )
@@ -1380,7 +1341,7 @@ def _render_result_actions(
             render()
 
 
-def _render_defense_body(defense_state: dict) -> None:
+def _render_defense_body(defense_state: DefenseCompanion) -> None:
     """Render the Detection & Response tab body.
 
     The optional narrative reads inline (it's the digestible walkthrough); the
@@ -1388,15 +1349,15 @@ def _render_defense_body(defense_state: dict) -> None:
     there's no narrative so the tab is never empty. The combined download lives
     in the shared result-action area below.
     """
-    narrative_md = defense_state.get("narrative_md")
+    narrative_md = defense_state.narrative_md
     if narrative_md:
         st.markdown(narrative_md)
-    if defense_state.get("deterministic_md"):
+    if defense_state.deterministic_md:
         with st.expander(
             "🛡️ Detection & Response reference (MITRE detection strategies & mitigations)",
             expanded=not narrative_md,
         ):
-            st.markdown(defense_state["deterministic_md"])
+            st.markdown(defense_state.deterministic_md)
 
 
 def _render_layer_download(
