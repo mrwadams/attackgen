@@ -1471,6 +1471,58 @@ def test_base_retry_replays_the_captured_inputs(
     assert "threat_group_generation_status" not in fake_session_state
 
 
+def test_base_retry_keeps_the_captured_trace_tags(
+    stub_streamlit, fake_session_state, controllable_stream
+) -> None:
+    """The retry replays the captured prompt, AI uplift included, so its trace
+    must carry the tags captured with it even if the toggle is off by now."""
+    stub_streamlit["button_returns"] = True
+    fake_session_state["chosen_model_provider"] = "OpenAI API"
+    fake_session_state["llm_model_name"] = "gpt-5.5"
+    controllable_stream.scripts = [[RuntimeError("rate limited")]]
+    _run_page(
+        defense_narrative=False,
+        trace_tags=("threat_group_scenario", "ai_enhanced"),
+    )
+
+    _click(stub_streamlit, "threat_group_retry_base")
+    stub_streamlit["button_returns"] = False
+    controllable_stream.scripts = [[], ["# Base scenario"]]
+    _run_page(
+        requirements=_NOT_READY,
+        defense_narrative=False,
+        trace_tags=("threat_group_scenario",),
+    )
+
+    assert controllable_stream.calls[1].config.trace_tags == (
+        "threat_group_scenario",
+        "ai_enhanced",
+    )
+
+
+def test_base_retry_records_the_model_it_ran_on(
+    stub_streamlit, fake_session_state, controllable_stream
+) -> None:
+    """A retry runs on the model selected now, often the fix for the failure,
+    so the result's "Generated from" must name that model, not the failed one."""
+    stub_streamlit["button_returns"] = True
+    fake_session_state["chosen_model_provider"] = "OpenAI API"
+    fake_session_state["llm_model_name"] = "gpt-5.5"
+    controllable_stream.scripts = [[RuntimeError("model not found")]]
+    _run_page(defense_narrative=False)
+
+    fake_session_state["chosen_model_provider"] = "Anthropic API"
+    fake_session_state["llm_model_name"] = "claude-sonnet-5"
+    _click(stub_streamlit, "threat_group_retry_base")
+    stub_streamlit["button_returns"] = False
+    controllable_stream.scripts = [[], ["# Base scenario"]]
+    _run_page(requirements=_NOT_READY, defense_narrative=False)
+
+    assert controllable_stream.calls[1].config.model_name == "claude-sonnet-5"
+    identity = _result(fake_session_state).request.identity
+    assert (identity.provider, identity.model) == ("Anthropic API", "claude-sonnet-5")
+
+
 def test_base_retry_without_a_persisted_request_uses_the_current_form(
     stub_streamlit, fake_session_state, controllable_stream
 ) -> None:
