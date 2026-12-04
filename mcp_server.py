@@ -363,11 +363,9 @@ def _resolve_ai_insider_inputs(
     selected_categories = categories or preset.get("categories", [])
     _reject_unknown("threat category", selected_categories, aip.THREAT_CATEGORIES)
     selected_stride = _stride_codes(stride or preset.get("stride", []))
-    if not selected_categories and not selected_stride:
-        raise ValueError(
-            "Select at least one threat category (or a specific STRIDE threat) "
-            "for the scenario."
-        )
+    blockers = aip.selection_blockers(selected_categories, selected_stride)
+    if blockers:
+        raise ValueError(blockers[0])
     seed = scenario_seed if scenario_seed is not None else preset.get("brief", "")
     return {
         "archetype_name": resolved_archetype,

@@ -44,6 +44,7 @@ from data.ai_insider_threats import (
     DEPLOYMENT_ARCHETYPES,
     THREAT_CATEGORIES,
     resolve_template,
+    selection_blockers,
     stride_code_from_option,
     stride_options,
 )
@@ -209,12 +210,7 @@ st.markdown("### Generate a Scenario")
 
 def _requirements() -> list[str]:
     """This page's own readiness blocker: a threat category (or a STRIDE threat)."""
-    if not selected_categories and not selected_stride:
-        return [
-            "Select at least one threat category (or a specific STRIDE threat) "
-            "for the scenario."
-        ]
-    return []
+    return selection_blockers(selected_categories, selected_stride)
 
 
 def _capture_inputs() -> ScenarioRequest:

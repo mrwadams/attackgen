@@ -732,6 +732,20 @@ def build_threat_context(selected_categories, selected_stride):
     return "\n".join(lines)
 
 
+def selection_blockers(selected_categories, selected_stride):
+    """Return why a selection cannot generate yet, or ``[]`` when it can.
+
+    A scenario needs at least one threat category or STRIDE threat. Page 3 shows
+    these as readiness blockers, and the MCP server raises the first one.
+    """
+    if not selected_categories and not selected_stride:
+        return [
+            "Select at least one threat category (or a specific STRIDE threat) "
+            "for the scenario."
+        ]
+    return []
+
+
 def stride_options():
     """Return a list of selectable STRIDE option strings (e.g. 'S1 — Credential ...')."""
     return [f"{code} — {threat['name']}" for code, threat in STRIDE_THREATS.items()]
