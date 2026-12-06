@@ -281,7 +281,7 @@ def test_every_shipped_threat_group_option_resolves(matrix):
 @pytest.mark.parametrize("matrix", ["Enterprise", "ICS"])
 def test_every_shipped_group_resolves_to_its_matrix_tactics(matrix):
     # Resolves every group in groups.json / groups_ics.json directly, not via
-    # list_usable_scenario_options, which would skip a group that raises.
+    # list_usable_scenario_options, which leaves out groups with no techniques.
     tactics = {
         tactic["name"]
         for tactic_list in ad.mitre_data_for_matrix(matrix).get_tactics_by_matrix().values()
