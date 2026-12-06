@@ -95,6 +95,15 @@ def test_all_tools_registered_with_schemas():
         assert tool.input_schema and tool.input_schema.get("type") == "object"
 
 
+@pytest.mark.parametrize("matrix", ["Enterprise", "ICS", "ATLAS"])
+def test_list_threat_groups_offers_exactly_page_one_options(matrix):
+    # Over the shipped data, so a group page 1 hides (no techniques in this
+    # matrix) is not offered to an MCP client either.
+    listed = s.list_threat_groups(matrix)
+    options = s.ad.list_usable_scenario_options(matrix)
+    assert listed == [{"group": o["group"], "url": o["url"]} for o in options]
+
+
 class TestDataTools:
     def test_get_navigator_layer_enterprise(self, known_techniques):
         out = s.get_navigator_layer("Enterprise", ["T1059", "Phishing (T1566)"])

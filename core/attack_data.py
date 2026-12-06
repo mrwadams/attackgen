@@ -179,9 +179,11 @@ def list_usable_scenario_options(matrix: str) -> tuple[dict, ...]:
     canonical group value returned after selection. ATLAS case studies have no
     aliases.
 
-    A candidate is omitted if kill-chain resolution fails or produces no
-    techniques. For ATLAS, resolution also verifies that the case study has a
-    procedure and that its technique IDs exist in the shipped ATLAS bundle.
+    A candidate is omitted if its kill chain has no techniques. For ATLAS that
+    includes a case study with no procedure or whose technique IDs are missing
+    from the shipped ATLAS bundle. A resolver error, such as a technique phase
+    that is not one of the matrix's tactics, propagates so a broken data refresh
+    fails loudly instead of hiding groups.
     """
     if matrix == "ATLAS":
         candidates = list_case_studies()
@@ -195,10 +197,7 @@ def list_usable_scenario_options(matrix: str) -> tuple[dict, ...]:
     options = []
     for candidate in candidates:
         name = candidate["group"]
-        try:
-            kill_chain = resolve_kill_chain(matrix, name, seed=0)
-        except (AttributeError, IndexError, KeyError, TypeError, ValueError):
-            continue
+        kill_chain = resolve_kill_chain(matrix, name, seed=0)
         if not kill_chain.techniques:
             continue
 

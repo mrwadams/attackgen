@@ -143,10 +143,14 @@ def list_threat_groups(matrix: Matrix = "Enterprise") -> list[dict]:
     """List selectable threat actor groups (or ATLAS case studies).
 
     Returns ``[{"group", "url"}]`` for Enterprise/ICS threat groups, or the ATLAS
-    case studies when ``matrix="ATLAS"``. Use a ``group`` value from here with
-    ``get_kill_chain`` or ``generate_threat_group_scenario``.
+    case studies when ``matrix="ATLAS"``. Lists only groups with techniques in
+    the requested matrix, the same ones the web app offers. Use a ``group``
+    value from here with ``get_kill_chain`` or ``generate_threat_group_scenario``.
     """
-    return list(ad.list_threat_groups(matrix))
+    return [
+        {"group": option["group"], "url": option["url"]}
+        for option in ad.list_usable_scenario_options(matrix)
+    ]
 
 
 @mcp.tool()

@@ -211,8 +211,8 @@ def _requirements() -> list[str]:
         # while this page resolves with the run's real, unseeded draw for
         # ATT&CK matrices. A candidate that only fails on the real draw passes
         # the probe and lands here. A failure the probe does hit never gets
-        # this far: the filter drops it if its type is in the filter's catch
-        # list, and otherwise it escapes `load_groups` and crashes the page.
+        # this far: it escapes `load_groups` and errors the page, so a broken
+        # data refresh is noticed.
         #
         # Phrased as something the user can act on: every other line in the
         # readiness box is a step they can complete, so a bare "could not
