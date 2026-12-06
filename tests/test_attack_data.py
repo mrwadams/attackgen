@@ -342,7 +342,7 @@ def fake_candidates(monkeypatch):
 
 def test_usable_options_exclude_empty_candidates(fake_candidates):
     """Pins the guarantee `pages/1_...py` relies on to treat these as unreachable."""
-    fake_candidates.pop(0)  # RAISES
+    fake_candidates[:] = [c for c in fake_candidates if c["group"] != "RAISES"]
     options = ad.list_usable_scenario_options("Enterprise")
     assert {option["group"] for option in options} == {"OK"}
 
