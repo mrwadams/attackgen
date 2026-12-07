@@ -61,6 +61,12 @@ markers = [
     "browser: launches a real Streamlit server and Chromium via Playwright; skips itself when unavailable (see tests/conftest.py)",
 ]
 
+[tool.ruff.lint]
+# Pyflakes plus syntax and import-placement errors: the mistakes tests only
+# catch at collection, or not at all (an unused import, an undefined name).
+# Pinned so a new ruff release cannot widen the rule set under CI.
+select = ["E4", "E7", "E9", "F"]
+
 [tool.bandit]
 # Replaces the old .bandit INI file, whose entries never applied: it used
 # `exclude_dirs` (a TOML/YAML key, not an INI one) with leading-slash paths

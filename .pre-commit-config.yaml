@@ -1,0 +1,8 @@
+# Enable once per clone with `pre-commit install`. CI runs the same check in
+# the `lint` job of .github/workflows/tests.yml.
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    # Keep in step with the ruff pin in requirements-dev.txt.
+    rev: v0.17.6
+    hooks:
+      - id: ruff-check
