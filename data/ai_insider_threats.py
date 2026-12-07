@@ -531,8 +531,15 @@ CONTROLS_FRAMEWORK = {
 # Two optional keys shape the generated scenario beyond the selections:
 #   brief              — narrative seed injected into the prompt, and pre-filled
 #                        into the page's editable "Scenario Seed" box.
-#   required_decisions — decisions the Discussion Questions must force.
+#   required_decisions — decisions the Discussion Questions must force. Write
+#                        each as "Lead — detail"; page 3's caption shows the
+#                        lead alone.
 # Templates without them behave exactly as before (selections only).
+#
+# The keys split templates into two classes. Archetype templates (the original
+# six) set required_decisions only, so the model invents the premise and a
+# re-run yields a fresh exercise. Incident templates (currently Evaluation
+# Environment Escape) also set brief, which pins a specific situation.
 
 AI_INSIDER_TEMPLATES = {
     "Rogue Coding Agent — Supply Chain Backdoor": {
