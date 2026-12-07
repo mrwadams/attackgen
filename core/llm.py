@@ -35,12 +35,12 @@ os.environ.setdefault("LITELLM_MODE", "PRODUCTION")
 import litellm  # noqa: E402  (logger setup above must run first)
 import streamlit as st  # noqa: E402
 
-from core.models import (
+from core.models import (  # noqa: E402
     get_litellm_prefix,
     get_model,
     get_provider,
 )
-from core.schemas import LLMConfig
+from core.schemas import LLMConfig  # noqa: E402
 
 # Suppress LiteLLM's verbose logging
 litellm.suppress_debug_info = True

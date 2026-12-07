@@ -21,7 +21,10 @@ pip install -r requirements-dev.txt   # runtime deps come from pyproject.toml
 pytest                                # all of tests/, no flags needed
 streamlit run 00_👋_Welcome.py
 python -m mcp_server                  # MCP over stdio
+ruff check .                          # lint, also a CI job and a pre-commit hook
 ```
+
+A worktree has no virtualenv of its own. Run tests there with the main checkout's interpreter: `../attackgen/.venv/bin/python -m pytest`. `pythonpath = ["."]` puts the worktree's code first, ahead of the editable install.
 
 The browser checks (`pytest -m browser`) skip themselves when Playwright or Chromium is missing. Run them locally with `ATTACKGEN_REQUIRE_BROWSER=1`, as CI does, so a broken setup fails instead of reporting `7 skipped`.
 

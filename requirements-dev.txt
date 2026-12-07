@@ -1,5 +1,8 @@
 -r requirements.txt
 pytest>=9.2.0
+# Lint, run by the `lint` job in tests.yml and the pre-commit hook. Keep the
+# version in step with .pre-commit-config.yaml.
+ruff==0.17.6
 # Parses ATLAS data in scripts/generate_atlas_case_studies.py.
 PyYAML>=6.0.4
 # Powers the browser-based smoke checks in tests/test_console_smoke.py and

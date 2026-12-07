@@ -53,6 +53,26 @@ jobs:
       - name: Run tests
         run: pytest
 
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Install ruff
+        # Only ruff, at the version requirements-dev.txt pins, so the job
+        # skips the full dependency install.
+        run: pip install "$(grep -E '^ruff==' requirements-dev.txt)"
+
+      - name: Run ruff
+        run: ruff check .
+
   browser:
     # The console and accessibility smoke checks skip themselves without a
     # browser, so the matrix job above never runs them — which is how a fix
