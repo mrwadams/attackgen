@@ -1,0 +1,7 @@
+# The ship-issue merge gate. Shadow mode runs the fixed checks and the Risk
+# judge and records what it would have done, but always holds, so the owner
+# still merges. Switch to `mode: live` once the shadow records agree with the
+# owner's own merge decisions.
+enabled: true
+mode: shadow
+merge_method: squash
