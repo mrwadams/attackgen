@@ -385,7 +385,6 @@ def run_scenario_page(
     setup: SetupState,
     build_layer: Callable[[ScenarioRequest], str | None] | None = None,
     build_defense: Callable[[ScenarioRequest], dict | None] | None = None,
-    defense_narrative: bool = False,
     capture_inputs: Callable[[], ScenarioRequest],
 ) -> None:
     """Render the generate-button + scenario lifecycle for one scenario page.
@@ -420,11 +419,11 @@ def run_scenario_page(
     "Detection & Response" report (from ``core.detections.build_defense_report``)
     for the scenario's techniques, or ``None`` when there's no defensive data.
     Like ``build_layer`` it is captured at generation time so it can't drift
-    from the scenario. When ``defense_narrative`` is true, a second model call
-    weaves those detections/mitigations into a stage-by-stage defender's
-    walkthrough; the flag is read at generation time from the page's toggle.
-    That second call is optional enrichment — see the module docstring for how
-    a failed, skipped or unfinished narrative degrades rather than blocks.
+    from the scenario. When the request's ``modifiers.purple_team_narrative``
+    is true, a second model call weaves those detections/mitigations into a
+    stage-by-stage defender's walkthrough. That second call is optional
+    enrichment — see the module docstring for how a failed, skipped or
+    unfinished narrative degrades rather than blocks.
 
     ``capture_inputs`` returns the page's :class:`core.request.ScenarioRequest`
     for the current form. When Generate is pressed the coordinator stamps the
@@ -522,7 +521,6 @@ def run_scenario_page(
             trace_name=trace_name,
             trace_tags=trace_tags,
             human_name=download_name,
-            defense_narrative=defense_narrative,
         )
         return results.get(page_id) is not None
 
@@ -607,7 +605,6 @@ def _generate_and_render(
     trace_name: str,
     trace_tags: tuple[str, ...],
     human_name: str,
-    defense_narrative: bool,
 ) -> None:
     """Coordinate and expose each phase of a scenario generation."""
     results = Results(st.session_state)
@@ -623,9 +620,7 @@ def _generate_and_render(
 
     try:
         run_narrative = (
-            request.modifiers.purple_team_narrative
-            if request.modifiers is not None
-            else defense_narrative
+            request.modifiers is not None and request.modifiers.purple_team_narrative
         )
         with st.status(_elapsed_label("Preparing inputs", started), expanded=True) as status:
             st.write(
