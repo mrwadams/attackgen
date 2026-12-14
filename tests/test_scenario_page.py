@@ -612,7 +612,6 @@ def test_defense_persisted_and_offered_for_download(
         trace_name="Threat Group Scenario",
         trace_tags=("threat_group_scenario",),
         build_defense=lambda _request: _DEFENSE_REPORT,
-        defense_narrative=False,
     )
 
     # Deterministic-only (no narrative): one model call, defense state persisted.
@@ -654,7 +653,11 @@ def test_defense_narrative_makes_second_llm_call_and_persists(
         trace_name="Threat Group Scenario",
         trace_tags=("threat_group_scenario",),
         build_defense=lambda _request: _DEFENSE_REPORT,
-        defense_narrative=True,
+        capture_inputs=lambda: ScenarioRequest(
+            scenario_type="threat_group",
+            matrix="Enterprise",
+            modifiers=Modifiers(purple_team_narrative=True),
+        ),
     )
 
     # Two model calls: the scenario, then the purple-team narrative.
@@ -689,7 +692,12 @@ def test_no_defense_download_when_build_defense_returns_none(
         trace_name="Custom Scenario",
         trace_tags=("custom_scenario",),
         build_defense=lambda _request: None,  # e.g. ATLAS technique with no mitigations
-        defense_narrative=True,  # even requested, nothing to narrate
+        # Even requested, there is nothing to narrate.
+        capture_inputs=lambda: ScenarioRequest(
+            scenario_type="custom",
+            matrix="Enterprise",
+            modifiers=Modifiers(purple_team_narrative=True),
+        ),
     )
 
     # No defensive data -> no narrative call, no detection download.
@@ -723,7 +731,6 @@ def test_result_is_tabbed_when_defense_present(
         trace_name="Threat Group Scenario",
         trace_tags=("threat_group_scenario",),
         build_defense=lambda _request: _DEFENSE_REPORT,
-        defense_narrative=False,
     )
 
     assert tab_calls == [["📄 Scenario", "🛡️ Detection & Response"]]
@@ -842,8 +849,9 @@ def test_phase_sequence_and_base_is_persisted_before_optional_enrichment(
         trace_tags=("threat_group_scenario",),
         build_layer=lambda _request: '{"domain": "enterprise-attack"}',
         build_defense=lambda _request: _DEFENSE_REPORT,
-        defense_narrative=True,
-        capture_inputs=lambda: ScenarioRequest(matrix="Enterprise"),
+        capture_inputs=lambda: ScenarioRequest(
+            matrix="Enterprise", modifiers=Modifiers(purple_team_narrative=True)
+        ),
     )
 
     assert calls == 2
@@ -1027,6 +1035,18 @@ def _click(stub_streamlit: dict[str, Any], key: str) -> None:
     raise AssertionError(f"no button was rendered with key {key!r}")
 
 
+def _narrative_request() -> ScenarioRequest:
+    return ScenarioRequest(
+        scenario_type="threat_group",
+        matrix="Enterprise",
+        modifiers=Modifiers(purple_team_narrative=True),
+    )
+
+
+def _plain_request() -> ScenarioRequest:
+    return ScenarioRequest(scenario_type="threat_group", matrix="Enterprise")
+
+
 def _run_page(**overrides) -> None:
     """Run the threat-group page with a defence report and narrative enabled."""
     kwargs: dict[str, Any] = {
@@ -1037,7 +1057,7 @@ def _run_page(**overrides) -> None:
         "trace_tags": ("threat_group_scenario",),
         "build_layer": lambda _request: '{"domain": "enterprise-attack"}',
         "build_defense": lambda _request: _DEFENSE_REPORT,
-        "defense_narrative": True,
+        "capture_inputs": _narrative_request,
     }
     kwargs.update(overrides)
     _run_ready_page(**kwargs)
@@ -1440,7 +1460,6 @@ def test_base_retry_replays_the_captured_inputs(
         return ScenarioRequest(matrix=source["matrix"])
 
     _run_page(
-        defense_narrative=False,
         build_messages=lambda request: [
             {"role": "user", "content": request.matrix}
         ],
@@ -1455,7 +1474,6 @@ def test_base_retry_replays_the_captured_inputs(
 
     _run_page(
         requirements=_NOT_READY,
-        defense_narrative=False,
         build_messages=lambda request: [
             {"role": "user", "content": request.matrix}
         ],
@@ -1481,7 +1499,7 @@ def test_base_retry_keeps_the_captured_trace_tags(
     fake_session_state["llm_model_name"] = "gpt-5.5"
     controllable_stream.scripts = [[RuntimeError("rate limited")]]
     _run_page(
-        defense_narrative=False,
+        capture_inputs=_plain_request,
         trace_tags=("threat_group_scenario", "ai_enhanced"),
     )
 
@@ -1490,7 +1508,7 @@ def test_base_retry_keeps_the_captured_trace_tags(
     controllable_stream.scripts = [[], ["# Base scenario"]]
     _run_page(
         requirements=_NOT_READY,
-        defense_narrative=False,
+        capture_inputs=_plain_request,
         trace_tags=("threat_group_scenario",),
     )
 
@@ -1509,14 +1527,14 @@ def test_base_retry_records_the_model_it_ran_on(
     fake_session_state["chosen_model_provider"] = "OpenAI API"
     fake_session_state["llm_model_name"] = "gpt-5.5"
     controllable_stream.scripts = [[RuntimeError("model not found")]]
-    _run_page(defense_narrative=False)
+    _run_page(capture_inputs=_plain_request)
 
     fake_session_state["chosen_model_provider"] = "Anthropic API"
     fake_session_state["llm_model_name"] = "claude-sonnet-5"
     _click(stub_streamlit, "threat_group_retry_base")
     stub_streamlit["button_returns"] = False
     controllable_stream.scripts = [[], ["# Base scenario"]]
-    _run_page(requirements=_NOT_READY, defense_narrative=False)
+    _run_page(requirements=_NOT_READY, capture_inputs=_plain_request)
 
     assert controllable_stream.calls[1].config.model_name == "claude-sonnet-5"
     identity = _result(fake_session_state).request.identity
@@ -1532,13 +1550,13 @@ def test_base_retry_waits_for_setup_to_be_complete(
     fake_session_state["chosen_model_provider"] = "OpenAI API"
     fake_session_state["llm_model_name"] = "gpt-5.5"
     controllable_stream.scripts = [[RuntimeError("rate limited")]]
-    _run_page(defense_narrative=False)
+    _run_page(capture_inputs=_plain_request)
 
     _click(stub_streamlit, "threat_group_retry_base")
     stub_streamlit["button_returns"] = False
     stub_streamlit["buttons"].clear()
     _run_page(
-        defense_narrative=False,
+        capture_inputs=_plain_request,
         setup=_setup_state(
             chosen_model_provider="Anthropic API",
             llm_model_name="claude-haiku-4-5-20251001",
@@ -1565,11 +1583,11 @@ def test_base_retry_ignores_the_pages_own_requirements(
     fake_session_state["chosen_model_provider"] = "OpenAI API"
     fake_session_state["llm_model_name"] = "gpt-5.5"
     controllable_stream.scripts = [[RuntimeError("rate limited")], ["# Base scenario"]]
-    _run_page(defense_narrative=False)
+    _run_page(capture_inputs=_plain_request)
 
     _click(stub_streamlit, "threat_group_retry_base")
     stub_streamlit["button_returns"] = False
-    _run_page(requirements=_NOT_READY, defense_narrative=False)
+    _run_page(requirements=_NOT_READY, capture_inputs=_plain_request)
 
     assert len(controllable_stream.calls) == 2
     assert _result(fake_session_state).text == "# Base scenario"
@@ -1584,7 +1602,6 @@ def test_base_retry_without_a_persisted_request_uses_the_current_form(
     controllable_stream.scripts = [["# Base scenario"]]
 
     _run_page(
-        defense_narrative=False,
         build_messages=lambda request: [
             {"role": "user", "content": request.matrix}
         ],
@@ -1720,8 +1737,9 @@ def test_elapsed_label_advances_while_narrative_call_is_silent(
         trace_name="Threat Group Scenario",
         trace_tags=("threat_group_scenario",),
         build_defense=lambda _request: _DEFENSE_REPORT,
-        defense_narrative=True,
-        capture_inputs=ScenarioRequest,
+        capture_inputs=lambda: ScenarioRequest(
+            modifiers=Modifiers(purple_team_narrative=True)
+        ),
     )
 
     assert calls == 2
