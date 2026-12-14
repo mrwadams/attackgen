@@ -264,7 +264,6 @@ run_scenario_page(
     render_modifiers=_modifiers,
     build_layer=build_layer_payload,
     build_defense=build_defense_payload,
-    defense_narrative=is_defense_narrative_on("threat_group"),
     capture_inputs=_capture_inputs,
 )
 
