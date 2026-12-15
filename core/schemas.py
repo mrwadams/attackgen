@@ -26,6 +26,7 @@ class LLMConfig:
     api_base: str | None = None      # For Custom (OpenAI-compatible) endpoints
     temperature: float = 0.7
     max_tokens: int | None = None
+    timeout: float | None = None
     trace_name: str = "AttackGen LLM call"
     trace_tags: tuple[str, ...] = ()
 

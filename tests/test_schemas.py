@@ -11,6 +11,7 @@ def test_from_session_state_defaults_when_empty(fake_session_state) -> None:
     assert config.model_name == ""
     assert config.api_key is None
     assert config.api_base is None
+    assert config.timeout is None
     assert config.trace_name == "AttackGen LLM call"
     assert config.trace_tags == ()
 

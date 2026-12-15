@@ -83,6 +83,31 @@ except Exception:
 # ---------------------------------------------------------------------------
 
 
+# Default per-request timeout in seconds. Generous enough for slow reasoning
+# and local models (which routinely take several minutes), while bounding
+# stalled endpoints so worker threads and MCP tool calls cannot hang forever.
+DEFAULT_LLM_TIMEOUT = 300.0
+
+
+def _resolve_timeout(config: LLMConfig) -> float:
+    """Resolve the LiteLLM request timeout in seconds.
+
+    Precedence: explicit positive ``config.timeout``, then a valid positive
+    ``ATTACKGEN_LLM_TIMEOUT`` environment variable, then ``DEFAULT_LLM_TIMEOUT``.
+    """
+    if config.timeout is not None and config.timeout > 0:
+        return float(config.timeout)
+    raw = os.getenv("ATTACKGEN_LLM_TIMEOUT")
+    if raw:
+        try:
+            parsed = float(raw)
+        except ValueError:
+            parsed = 0.0
+        if parsed > 0:
+            return parsed
+    return DEFAULT_LLM_TIMEOUT
+
+
 def _accepts_temperature(config: LLMConfig) -> bool:
     """Whether this model accepts a custom sampling temperature.
 
@@ -121,6 +146,7 @@ def _build_litellm_kwargs(config: LLMConfig) -> dict:
         # Retry transient errors (429s, timeouts, 5xx). LiteLLM defers to the
         # provider SDK, which uses exponential backoff and respects Retry-After.
         "num_retries": 3,
+        "timeout": _resolve_timeout(config),
     }
 
     # Only send temperature to models that accept a custom value.
@@ -182,15 +208,29 @@ def _stash_run_id(run_id) -> None:
 def _raw_call(config: LLMConfig, messages: list[dict]) -> str:
     kwargs = _build_litellm_kwargs(config)
     response = litellm.completion(messages=messages, **kwargs)
-    return response.choices[0].message.content or ""
+    choices = getattr(response, "choices", None) or []
+    if not choices:
+        return ""
+    message = getattr(choices[0], "message", None)
+    return (getattr(message, "content", None) or "") if message is not None else ""
 
 
 def _raw_stream(config: LLMConfig, messages: list[dict]) -> Iterator[str]:
     kwargs = _build_litellm_kwargs(config)
-    for chunk in litellm.completion(messages=messages, stream=True, **kwargs):
-        delta = chunk.choices[0].delta.content
-        if delta:
-            yield delta
+    stream = litellm.completion(messages=messages, stream=True, **kwargs)
+    try:
+        for chunk in stream:
+            choices = getattr(chunk, "choices", None) or []
+            if not choices:
+                continue
+            delta = getattr(choices[0], "delta", None)
+            content = getattr(delta, "content", None) if delta is not None else None
+            if content:
+                yield content
+    finally:
+        close = getattr(stream, "close", None)
+        if callable(close):
+            close()
 
 
 def call_llm(config: LLMConfig, messages: list[dict]) -> str:

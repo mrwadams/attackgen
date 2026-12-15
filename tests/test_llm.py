@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -23,6 +24,39 @@ def test_kwargs_always_set_num_retries_to_three() -> None:
     config = LLMConfig(provider="OpenAI API", model_name="gpt-5.5", api_key="k")
     kwargs = _build_litellm_kwargs(config)
     assert kwargs["num_retries"] == 3
+
+
+def test_kwargs_set_default_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ATTACKGEN_LLM_TIMEOUT", raising=False)
+    config = LLMConfig(provider="OpenAI API", model_name="gpt-5.5", api_key="k")
+    kwargs = _build_litellm_kwargs(config)
+    assert kwargs["timeout"] == llm_module.DEFAULT_LLM_TIMEOUT
+
+
+def test_kwargs_respect_explicit_config_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ATTACKGEN_LLM_TIMEOUT", "90")
+    config = LLMConfig(
+        provider="OpenAI API", model_name="gpt-5.5", api_key="k", timeout=45.0
+    )
+    assert _build_litellm_kwargs(config)["timeout"] == 45.0
+
+
+@pytest.mark.parametrize(
+    "env_value, expected",
+    [
+        ("120", 120.0),
+        ("45.5", 45.5),
+        ("0", llm_module.DEFAULT_LLM_TIMEOUT),
+        ("-10", llm_module.DEFAULT_LLM_TIMEOUT),
+        ("not-a-number", llm_module.DEFAULT_LLM_TIMEOUT),
+    ],
+)
+def test_kwargs_timeout_env_override(
+    monkeypatch: pytest.MonkeyPatch, env_value: str, expected: float
+) -> None:
+    monkeypatch.setenv("ATTACKGEN_LLM_TIMEOUT", env_value)
+    config = LLMConfig(provider="OpenAI API", model_name="gpt-5.5", api_key="k")
+    assert _build_litellm_kwargs(config)["timeout"] == expected
 
 
 def test_tenacity_is_installed_for_litellms_retry_path() -> None:
@@ -205,6 +239,102 @@ def test_call_llm_returns_completion_content(
 
     assert result == "hello world"
     assert len(mock_litellm_completion.calls) == 1
+
+
+def test_call_llm_handles_empty_choices(
+    disable_langsmith, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import litellm
+
+    monkeypatch.setattr(litellm, "completion", lambda **_k: SimpleNamespace(choices=[]))
+    config = LLMConfig(provider="OpenAI API", model_name="gpt-5.5", api_key="k")
+
+    assert call_llm(config, [{"role": "user", "content": "hi"}]) == ""
+
+
+def test_call_llm_stream_skips_empty_choices_and_closes_stream(
+    disable_langsmith, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """OpenAI-compatible providers frequently emit trailing usage/metadata chunks
+    with `choices=[]`; streaming must skip them rather than raising IndexError,
+    and close the underlying stream when the caller exits early."""
+    import litellm
+
+    closed = False
+
+    class _FakeStream:
+        def __init__(self) -> None:
+            self._items = iter(
+                [
+                    SimpleNamespace(choices=[]),
+                    SimpleNamespace(
+                        choices=[SimpleNamespace(delta=SimpleNamespace(content="hello "))]
+                    ),
+                    SimpleNamespace(choices=[SimpleNamespace(delta=None)]),
+                    SimpleNamespace(
+                        choices=[SimpleNamespace(delta=SimpleNamespace(content="world"))]
+                    ),
+                    SimpleNamespace(choices=[]),
+                ]
+            )
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            return next(self._items)
+
+        def close(self) -> None:
+            nonlocal closed
+            closed = True
+
+    monkeypatch.setattr(litellm, "completion", lambda **_k: _FakeStream())
+    config = LLMConfig(provider="OpenAI API", model_name="gpt-5.5", api_key="k")
+
+    chunks = list(llm_module.call_llm_stream(config, [{"role": "user", "content": "hi"}]))
+
+    assert chunks == ["hello ", "world"]
+    assert closed is True
+
+
+def test_call_llm_stream_closes_underlying_stream_on_early_exit(
+    disable_langsmith, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import litellm
+
+    closed = False
+
+    class _FakeStream:
+        def __init__(self) -> None:
+            self._items = iter(
+                [
+                    SimpleNamespace(
+                        choices=[SimpleNamespace(delta=SimpleNamespace(content="first"))]
+                    ),
+                    SimpleNamespace(
+                        choices=[SimpleNamespace(delta=SimpleNamespace(content="second"))]
+                    ),
+                ]
+            )
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            return next(self._items)
+
+        def close(self) -> None:
+            nonlocal closed
+            closed = True
+
+    monkeypatch.setattr(litellm, "completion", lambda **_k: _FakeStream())
+    config = LLMConfig(provider="OpenAI API", model_name="gpt-5.5", api_key="k")
+
+    gen = llm_module.call_llm_stream(config, [{"role": "user", "content": "hi"}])
+    assert next(gen) == "first"
+    gen.close()
+
+    assert closed is True
 
 
 def test_call_llm_passes_built_kwargs_to_litellm(
