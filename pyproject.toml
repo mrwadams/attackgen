@@ -54,6 +54,12 @@ attackgen-mcp = "mcp_server:main"
 py-modules = ["mcp_server", "atlas_parser"]
 packages = ["core", "data"]
 
+[tool.setuptools.package-data]
+# Non-editable installs (`pip install .`, wheels) only copy Python modules by
+# default. Bundle the shipped MITRE STIX and group/case-study JSON files so
+# `core/attack_data.py` and `attackgen-mcp` work outside an editable checkout.
+data = ["*.json"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
