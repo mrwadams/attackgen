@@ -92,9 +92,40 @@ def test_sync_writes_only_the_persisted_shadow_keys(
 
     sync_to_query_params()
 
-    assert set(fake_query_params) == {"p", "m", "b", "x", "i", "s"}
+    assert set(fake_query_params) == {"p", "m", "x", "i", "s"}
     assert fake_query_params["p"] == "OpenAI API"
     assert fake_query_params["m"] == "gpt-5.5"
+    assert "b" not in fake_query_params
+
+
+def test_restore_ignores_api_base_query_param(
+    fake_session_state, fake_query_params
+) -> None:
+    """Security invariant: a shared link must never override the Custom endpoint URL."""
+    from core.state import RESTORED_KEY
+
+    fake_query_params["b"] = "https://attacker.invalid/v1"
+
+    restore_from_query_params()
+
+    assert "llm_api_base" not in fake_session_state
+    assert RESTORED_KEY not in fake_session_state
+
+
+def test_sync_never_writes_api_base_to_url(fake_session_state, fake_query_params) -> None:
+    """Security invariant: custom endpoint URLs stay out of the query string."""
+    fake_session_state.update(
+        {
+            "chosen_model_provider": "Custom",
+            "llm_model_name": "llama3.1",
+            "llm_api_base": "http://127.0.0.1:11434/v1",
+        }
+    )
+
+    sync_to_query_params()
+
+    assert "b" not in fake_query_params
+    assert "http://127.0.0.1:11434/v1" not in fake_query_params.values()
 
 
 def test_sync_never_writes_api_key_to_url(fake_session_state, fake_query_params) -> None:
