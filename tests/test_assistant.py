@@ -23,12 +23,16 @@ from core.assistant import (
     APPLY_TRACE_TAGS,
     CLEANED_REPLY_KEY,
     CONVERSATIONS_KEY,
+    MAX_HISTORY_CHARS,
+    MAX_HISTORY_MESSAGES,
+    STREAM_ERROR_KEY,
     AppliedArtifact,
     Artifact,
     AssistantScenario,
     Conversation,
     Target,
     apply_summary_note,
+    build_apply_call,
     build_apply_messages,
     build_assistant_messages,
     guard_applied_artifact,
@@ -38,6 +42,7 @@ from core.assistant import (
     run_apply,
     scenario_handoff,
     stream_assistant_reply,
+    trim_chat_history,
 )
 from core.detections import DefenseCompanion
 from core.request import Modifiers, Organisation, ScenarioRequest, SelectedEntity
@@ -255,15 +260,22 @@ class TestConversation:
             stream_assistant_reply(
                 target=Target.SCENARIO,
                 scenario=scenario,
-                chat_history=conversation.chat_history(),
+                chat_history=conversation.messages,
                 user_input="New question.",
             )
         )
 
-        content = sent[0][1]["content"]
-        assert "Earlier question." in content and "Earlier answer." in content
-        assert Target.SCENARIO.greeting in content
-        assert "APT29" not in content
+        messages = sent[0]
+        assert messages[0]["role"] == "system"
+        assert "# Second Scenario" in messages[0]["content"]
+        assert messages[1:] == [
+            {"role": "user", "content": "Earlier question."},
+            {"role": "assistant", "content": "Earlier answer."},
+            {"role": "user", "content": "New question."},
+        ]
+        all_content = "\n".join(m["content"] for m in messages)
+        assert "APT29" not in all_content
+        assert Target.SCENARIO.greeting not in all_content
 
 
 class TestNavigationSurfaces:
@@ -322,51 +334,60 @@ class TestModelSeam:
             stream_assistant_reply(
                 target=Target.SCENARIO,
                 scenario=scenario_handoff(),
-                chat_history="assistant: greeting",
+                chat_history=[{"role": "assistant", "content": "greeting"}],
                 user_input="Which inject tests containment?",
             )
         )
 
         config, messages = sent[0]
         assert config.trace_tags == ("assistant",)
-        assert "# APT29 Scenario" in messages[1]["content"]
-        assert "Which inject tests containment?" in messages[1]["content"]
+        assert messages[0]["role"] == "system"
+        assert "# APT29 Scenario" in messages[0]["content"]
+        assert messages[1:] == [
+            {"role": "user", "content": "Which inject tests containment?"}
+        ]
         # The user sees the reply, with the model's thinking filtered out...
         assert "Here is the answer." in "".join(chunks)
         # ...and the cleaned reply is what the chat history keeps.
         assert fake_session_state[CLEANED_REPLY_KEY] == "Here is the answer."
+        assert STREAM_ERROR_KEY not in fake_session_state
 
     def test_defense_target_carries_the_narrative_for_reference(self) -> None:
         messages = build_assistant_messages(
             target=Target.DEFENSE,
             scenario_text="# Scenario",
             defense_narrative="## Defender walkthrough",
-            chat_history="",
+            chat_history=[],
             user_input="Add a log source.",
         )
 
-        assert "# Scenario" in messages[1]["content"]
-        assert "## Defender walkthrough" in messages[1]["content"]
-        assert "Add a log source." in messages[1]["content"]
+        assert messages[0]["role"] == "system"
+        assert "# Scenario" in messages[0]["content"]
+        assert "## Defender walkthrough" in messages[0]["content"]
+        assert messages[1:] == [{"role": "user", "content": "Add a log source."}]
 
     def test_both_target_carries_scenario_and_narrative(self) -> None:
         messages = build_assistant_messages(
             target=Target.BOTH,
             scenario_text="# Scenario",
             defense_narrative="## Defender walkthrough",
-            chat_history="",
+            chat_history=[],
             user_input="Change the industry.",
         )
 
-        assert "# Scenario" in messages[1]["content"]
-        assert "## Defender walkthrough" in messages[1]["content"]
+        assert messages[0]["role"] == "system"
+        assert "# Scenario" in messages[0]["content"]
+        assert "## Defender walkthrough" in messages[0]["content"]
+        assert messages[1:] == [{"role": "user", "content": "Change the industry."}]
 
-    def test_model_error_is_reported_in_the_chat_not_raised(
+    def test_model_error_is_recorded_separately_and_never_stashed_as_cleaned_reply(
         self, fake_session_state, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _handoff(fake_session_state)
         fake_session_state["chosen_model_provider"] = "OpenAI API"
         fake_session_state["llm_model_name"] = "gpt-5.5"
+        # Seed a stale reply from an earlier turn to confirm it is cleared.
+        fake_session_state[CLEANED_REPLY_KEY] = "stale reply"
 
         def _stream(_config, _messages):
             raise RuntimeError("upstream 503")
@@ -378,13 +399,203 @@ class TestModelSeam:
             stream_assistant_reply(
                 target=Target.SCENARIO,
                 scenario=scenario_handoff(),
-                chat_history="",
+                chat_history=[],
                 user_input="hi",
             )
         )
 
-        assert "upstream 503" in "".join(chunks)
-        assert "upstream 503" in fake_session_state[CLEANED_REPLY_KEY]
+        assert chunks == []
+        assert CLEANED_REPLY_KEY not in fake_session_state
+        assert "upstream 503" in fake_session_state[STREAM_ERROR_KEY]
+
+    def test_mid_stream_error_does_not_stash_partial_reply(
+        self, fake_session_state, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _handoff(fake_session_state)
+        fake_session_state["chosen_model_provider"] = "OpenAI API"
+        fake_session_state["llm_model_name"] = "gpt-5.5"
+
+        def _stream(_config, _messages):
+            yield "Partial answer..."
+            raise RuntimeError("connection reset")
+
+        monkeypatch.setattr("core.assistant.call_llm_stream", _stream)
+
+        chunks = list(
+            stream_assistant_reply(
+                target=Target.SCENARIO,
+                scenario=scenario_handoff(),
+                chat_history=[],
+                user_input="hi",
+            )
+        )
+
+        assert "Partial" in "".join(chunks)
+        assert CLEANED_REPLY_KEY not in fake_session_state
+        assert "connection reset" in fake_session_state[STREAM_ERROR_KEY]
+
+    def test_thinking_only_stream_leaves_cleaned_reply_unset(
+        self, fake_session_state, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _handoff(fake_session_state)
+        fake_session_state["chosen_model_provider"] = "OpenAI API"
+        fake_session_state["llm_model_name"] = "gpt-5.5"
+
+        def _stream(_config, _messages):
+            yield "<think>internal only</think>"
+
+        monkeypatch.setattr("core.assistant.call_llm_stream", _stream)
+
+        list(
+            stream_assistant_reply(
+                target=Target.SCENARIO,
+                scenario=scenario_handoff(),
+                chat_history=[],
+                user_input="hi",
+            )
+        )
+
+        assert CLEANED_REPLY_KEY not in fake_session_state
+        assert STREAM_ERROR_KEY not in fake_session_state
+
+
+class TestNativeMultiTurnAndHistoryBudget:
+    def test_emits_native_multi_turn_messages_not_flattened_transcript(self) -> None:
+        history = [
+            {"role": "assistant", "content": Target.SCENARIO.greeting},
+            {"role": "user", "content": "Make the target a hospital."},
+            {"role": "assistant", "content": "Updated to a regional hospital."},
+            {"role": "user", "content": "Add a ransomware note inject."},
+            {"role": "assistant", "content": "Added inject 3 with ransom note."},
+        ]
+
+        messages = build_assistant_messages(
+            target=Target.SCENARIO,
+            scenario_text="# Base Scenario",
+            defense_narrative=None,
+            chat_history=history,
+            user_input="Keep it under two hours.",
+        )
+
+        assert [m["role"] for m in messages] == [
+            "system",
+            "user",
+            "assistant",
+            "user",
+            "assistant",
+            "user",
+        ]
+        assert "# Base Scenario" in messages[0]["content"]
+        assert messages[1] == {"role": "user", "content": "Make the target a hospital."}
+        assert messages[2] == {"role": "assistant", "content": "Updated to a regional hospital."}
+        assert messages[3] == {"role": "user", "content": "Add a ransomware note inject."}
+        assert messages[4] == {"role": "assistant", "content": "Added inject 3 with ransom note."}
+        assert messages[5] == {"role": "user", "content": "Keep it under two hours."}
+        # Ensure nothing was flattened as "assistant: ...\nuser: ..."
+        assert "assistant:" not in messages[-1]["content"]
+        assert "user:" not in messages[-1]["content"]
+
+    def test_consecutive_assistant_messages_are_merged_to_preserve_alternation(self) -> None:
+        history = [
+            {"role": "assistant", "content": Target.SCENARIO.greeting},
+            {"role": "user", "content": "Shorten phase 2."},
+            {"role": "assistant", "content": "Shortened phase 2."},
+            {"role": "assistant", "content": "✅ Applied changes to the scenario."},
+        ]
+
+        messages = build_assistant_messages(
+            target=Target.SCENARIO,
+            scenario_text="# Scenario",
+            defense_narrative=None,
+            chat_history=history,
+            user_input="Now add containment checks.",
+        )
+
+        assert [m["role"] for m in messages] == ["system", "user", "assistant", "user"]
+        assert "Shortened phase 2." in messages[2]["content"]
+        assert "✅ Applied changes to the scenario." in messages[2]["content"]
+
+    def test_rolling_message_limit_drops_oldest_turns_and_aligns_on_user(self) -> None:
+        history = [{"role": "assistant", "content": Target.SCENARIO.greeting}]
+        for i in range(1, 6):
+            history.append({"role": "user", "content": f"Question {i}"})
+            history.append({"role": "assistant", "content": f"Answer {i}"})
+
+        # Odd budget (3) would cut at Answer 4; trimming must drop the orphaned
+        # assistant message so history starts cleanly on User 5.
+        trimmed = trim_chat_history(history, max_messages=3, max_chars=10_000)
+        assert trimmed == [
+            {"role": "user", "content": "Question 5"},
+            {"role": "assistant", "content": "Answer 5"},
+        ]
+
+        # Even budget (4) keeps the newest two full exchanges.
+        messages = build_assistant_messages(
+            target=Target.SCENARIO,
+            scenario_text="# Scenario",
+            defense_narrative=None,
+            chat_history=history,
+            user_input="Question 6",
+            max_history_messages=4,
+            max_history_chars=10_000,
+        )
+        assert messages[1:] == [
+            {"role": "user", "content": "Question 4"},
+            {"role": "assistant", "content": "Answer 4"},
+            {"role": "user", "content": "Question 5"},
+            {"role": "assistant", "content": "Answer 5"},
+            {"role": "user", "content": "Question 6"},
+        ]
+
+    def test_rolling_char_budget_trims_oldest_turns_and_preserves_alignment(self) -> None:
+        history = [
+            {"role": "user", "content": "U1 " + ("x" * 80)},
+            {"role": "assistant", "content": "A1 " + ("y" * 80)},
+            {"role": "user", "content": "U2 short"},
+            {"role": "assistant", "content": "A2 short"},
+        ]
+
+        # Budget fits U2 + A2 + A1, not U1 -> must drop orphaned A1 too.
+        trimmed = trim_chat_history(history, max_messages=20, max_chars=120)
+        assert trimmed == [
+            {"role": "user", "content": "U2 short"},
+            {"role": "assistant", "content": "A2 short"},
+        ]
+
+    def test_default_budget_caps_long_sessions(self) -> None:
+        history: list[dict[str, str]] = []
+        for i in range(MAX_HISTORY_MESSAGES):
+            history.append({"role": "user", "content": f"Turn {i} " + ("a" * 100)})
+            history.append({"role": "assistant", "content": f"Reply {i} " + ("b" * 100)})
+
+        messages = build_assistant_messages(
+            target=Target.SCENARIO,
+            scenario_text="# Scenario",
+            defense_narrative=None,
+            chat_history=history,
+            user_input="Latest turn",
+        )
+
+        prior = messages[1:-1]
+        assert len(prior) <= MAX_HISTORY_MESSAGES
+        assert sum(len(m["content"]) for m in prior) <= MAX_HISTORY_CHARS
+        assert prior[0]["role"] == "user"
+        assert f"Turn {MAX_HISTORY_MESSAGES - 1}" in prior[-2]["content"]
+        assert "Turn 0 " not in "\n".join(m["content"] for m in prior)
+
+    def test_conversation_chat_history_respects_rolling_budget(
+        self, fake_session_state
+    ) -> None:
+        _handoff(fake_session_state)
+        conversation = Conversation(scenario_handoff(), Target.SCENARIO)
+        for i in range(1, 5):
+            conversation.append("user", f"Turn {i}")
+            conversation.append("assistant", f"Reply {i}")
+
+        transcript = conversation.chat_history(max_messages=2)
+        assert "Turn 4" in transcript and "Reply 4" in transcript
+        assert "Turn 1" not in transcript
+        assert Target.SCENARIO.greeting not in transcript
 
 
 # --- Apply: rewriting the downloadable artifact from the chat (issue #58) ----
@@ -450,6 +661,40 @@ class TestBuildApplyMessages:
 
         scenario_call = next(c for c in calls if c.artifact is Artifact.SCENARIO)
         assert "None" not in scenario_call.messages[1]["content"]
+
+    def test_both_mode_uses_revised_scenario_text_for_defense_call(self) -> None:
+        calls = build_apply_messages(
+            target=Target.BOTH,
+            scenario_text="# Stale Scenario (OLD-HOST-01)",
+            defense_narrative="## Narrative",
+            chat_history="user: rename host to DC-FIN-02",
+            revised_scenario_text="# Revised Scenario (DC-FIN-02)",
+        )
+
+        scenario_call = next(c for c in calls if c.artifact is Artifact.SCENARIO)
+        defense_call = next(c for c in calls if c.artifact is Artifact.DEFENSE)
+
+        assert "OLD-HOST-01" in scenario_call.messages[1]["content"]
+        assert "DC-FIN-02" in defense_call.messages[1]["content"]
+        assert "OLD-HOST-01" not in defense_call.messages[1]["content"]
+
+    def test_build_apply_call_accepts_structured_chat_history(self) -> None:
+        call = build_apply_call(
+            artifact=Artifact.SCENARIO,
+            target=Target.SCENARIO,
+            scenario_text="# Scenario",
+            defense_narrative=None,
+            chat_history=[
+                {"role": "assistant", "content": Target.SCENARIO.greeting},
+                {"role": "user", "content": "Focus on lateral movement."},
+                {"role": "assistant", "content": "Added SMB lateral movement."},
+            ],
+        )
+
+        content = call.messages[1]["content"]
+        assert "Focus on lateral movement." in content
+        assert "Added SMB lateral movement." in content
+        assert Target.SCENARIO.greeting not in content
 
 
 class TestGuardAppliedArtifact:
@@ -536,7 +781,57 @@ class TestRunApply:
         assert texts[Artifact.SCENARIO] == "# Revised scenario"
         assert texts[Artifact.DEFENSE] == "## Revised narrative"
 
-    def test_any_empty_return_refuses_the_whole_apply(
+    def test_both_mode_passes_revised_scenario_into_defense_call(
+        self, fake_session_state, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fake_session_state["chosen_model_provider"] = "OpenAI API"
+        fake_session_state["llm_model_name"] = "gpt-5.5"
+        scenario = AssistantScenario(
+            Result(
+                page_id="threat_group",
+                text="# Stale Scenario\n\nTarget host OLD-HOST-01 at 09:00 UTC.",
+                filename="scn.md",
+                defense=DefenseCompanion(
+                    deterministic_md="...",
+                    title="scn",
+                    filename="scn_detection.md",
+                    narrative_md="## Stale Narrative\n\nWatch OLD-HOST-01.",
+                ),
+            )
+        )
+        seen_prompts: list[str] = []
+
+        def _call_llm(_config, messages):
+            content = messages[1]["content"]
+            seen_prompts.append(content)
+            if len(seen_prompts) == 1:
+                return "# Revised Scenario\n\nTarget host DC-FIN-02 at 02:15 UTC via T1059.001."
+            return "## Revised Narrative\n\nMonitor DC-FIN-02 at 02:15 UTC for T1059.001."
+
+        monkeypatch.setattr("core.assistant.call_llm", _call_llm)
+
+        result = run_apply(
+            target=Target.BOTH,
+            scenario=scenario,
+            chat_history="user: move to DC-FIN-02 at 02:15 UTC with PowerShell",
+        )
+
+        assert len(seen_prompts) == 2
+        # Call 1 starts from the pre-edit scenario.
+        assert "OLD-HOST-01" in seen_prompts[0]
+        # Call 2 receives Call 1's newly revised scenario — not the stale original.
+        assert "DC-FIN-02" in seen_prompts[1]
+        assert "02:15 UTC" in seen_prompts[1]
+        assert "T1059.001" in seen_prompts[1]
+        assert "# Stale Scenario" not in seen_prompts[1]
+        assert "09:00 UTC" not in seen_prompts[1]
+
+        assert result is not None
+        texts = {a.artifact: a.text for a in result}
+        assert "DC-FIN-02" in texts[Artifact.SCENARIO]
+        assert "DC-FIN-02" in texts[Artifact.DEFENSE]
+
+    def test_empty_first_call_short_circuits_without_running_second_call(
         self, fake_session_state, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         fake_session_state["chosen_model_provider"] = "OpenAI API"
@@ -554,6 +849,27 @@ class TestRunApply:
         )
 
         assert result is None
+        assert len(seen) == 1
+
+    def test_empty_second_call_refuses_the_whole_apply(
+        self, fake_session_state, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fake_session_state["chosen_model_provider"] = "OpenAI API"
+        fake_session_state["llm_model_name"] = "gpt-5.5"
+        seen = []
+
+        def _call_llm(_config, messages):
+            seen.append(messages)
+            return "# Revised scenario" if len(seen) == 1 else "<think>oops</think>"
+
+        monkeypatch.setattr("core.assistant.call_llm", _call_llm)
+
+        result = run_apply(
+            target=Target.BOTH, scenario=self._scenario(), chat_history=""
+        )
+
+        assert result is None
+        assert len(seen) == 2
 
 
 class TestApplySummaryNote:
