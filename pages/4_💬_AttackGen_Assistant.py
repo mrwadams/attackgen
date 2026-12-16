@@ -87,20 +87,26 @@ st.markdown("---")
 
 # The chat only ever refines a conversation; nothing reaches the downloadable
 # artifact (or the Assistant's own panels above) until this dedicated call
-# rewrites it. Gated on a real user turn so there is always something to apply.
+# rewrites it. Gated on a real user turn and complete Setup so there is always
+# something to apply and a ready provider/model to run it on.
 has_user_turn = any(m["role"] == "user" for m in conversation.messages)
 apply_clicked = st.button(
     "Apply changes to downloads",
     key=target.apply_key,
-    disabled=not has_user_turn,
+    disabled=not has_user_turn or not setup.complete,
 )
-if not has_user_turn:
+if not setup.complete:
+    st.caption(
+        "Complete the Setup requirements above before applying changes to "
+        "the downloads."
+    )
+elif not has_user_turn:
     st.caption(
         "Ask for at least one change in the chat above before applying it to "
         "the downloads."
     )
 
-if apply_clicked:
+if apply_clicked and setup.complete:
     history = conversation.chat_history()
     try:
         with st.spinner("Applying changes..."):
