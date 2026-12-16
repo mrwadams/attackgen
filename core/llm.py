@@ -83,29 +83,52 @@ except Exception:
 # ---------------------------------------------------------------------------
 
 
-# Default per-request timeout in seconds. Generous enough for slow reasoning
-# and local models (which routinely take several minutes), while bounding
-# stalled endpoints so worker threads and MCP tool calls cannot hang forever.
-DEFAULT_LLM_TIMEOUT = 300.0
+# Default per-request timeouts in seconds:
+# - Cloud providers get 10 minutes to accommodate frontier reasoning models.
+# - Custom (Ollama, LM Studio, local/self-hosted) endpoints get 30 minutes
+#   because local inference routinely takes much longer.
+# Either can be overridden (or disabled with `0`/`none`/`off`) via
+# `ATTACKGEN_LLM_TIMEOUT` or `LLMConfig.timeout`.
+DEFAULT_LLM_TIMEOUT = 600.0
+DEFAULT_CUSTOM_LLM_TIMEOUT = 1800.0
+
+_DISABLE_TIMEOUT_VALUES = frozenset({"0", "none", "off", "false", "disable", "disabled"})
 
 
-def _resolve_timeout(config: LLMConfig) -> float:
-    """Resolve the LiteLLM request timeout in seconds.
+def _default_timeout_for(config: LLMConfig) -> float:
+    return (
+        DEFAULT_CUSTOM_LLM_TIMEOUT
+        if config.provider == "Custom"
+        else DEFAULT_LLM_TIMEOUT
+    )
 
-    Precedence: explicit positive ``config.timeout``, then a valid positive
-    ``ATTACKGEN_LLM_TIMEOUT`` environment variable, then ``DEFAULT_LLM_TIMEOUT``.
+
+def _resolve_timeout(config: LLMConfig) -> float | None:
+    """Resolve the LiteLLM request timeout in seconds, or ``None`` when disabled.
+
+    Precedence:
+    1. Explicit ``config.timeout`` (``<= 0`` disables the timeout).
+    2. ``ATTACKGEN_LLM_TIMEOUT`` env var (``0``/``none``/``off``/``false``/
+       ``disabled`` disables the timeout; a positive float overrides it).
+    3. Provider default: ``DEFAULT_CUSTOM_LLM_TIMEOUT`` (1800s) for ``Custom``
+       endpoints, ``DEFAULT_LLM_TIMEOUT`` (600s) for cloud providers.
     """
-    if config.timeout is not None and config.timeout > 0:
-        return float(config.timeout)
+    if config.timeout is not None:
+        return float(config.timeout) if config.timeout > 0 else None
     raw = os.getenv("ATTACKGEN_LLM_TIMEOUT")
-    if raw:
+    if raw is not None and raw.strip():
+        normalised = raw.strip().lower()
+        if normalised in _DISABLE_TIMEOUT_VALUES:
+            return None
         try:
-            parsed = float(raw)
+            parsed = float(normalised)
         except ValueError:
-            parsed = 0.0
+            parsed = -1.0
+        if parsed == 0:
+            return None
         if parsed > 0:
             return parsed
-    return DEFAULT_LLM_TIMEOUT
+    return _default_timeout_for(config)
 
 
 def _accepts_temperature(config: LLMConfig) -> bool:
@@ -146,8 +169,11 @@ def _build_litellm_kwargs(config: LLMConfig) -> dict:
         # Retry transient errors (429s, timeouts, 5xx). LiteLLM defers to the
         # provider SDK, which uses exponential backoff and respects Retry-After.
         "num_retries": 3,
-        "timeout": _resolve_timeout(config),
     }
+
+    timeout = _resolve_timeout(config)
+    if timeout is not None:
+        kwargs["timeout"] = timeout
 
     # Only send temperature to models that accept a custom value.
     if _accepts_temperature(config):

@@ -26,11 +26,24 @@ def test_kwargs_always_set_num_retries_to_three() -> None:
     assert kwargs["num_retries"] == 3
 
 
-def test_kwargs_set_default_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_kwargs_set_cloud_default_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("ATTACKGEN_LLM_TIMEOUT", raising=False)
     config = LLMConfig(provider="OpenAI API", model_name="gpt-5.5", api_key="k")
     kwargs = _build_litellm_kwargs(config)
-    assert kwargs["timeout"] == llm_module.DEFAULT_LLM_TIMEOUT
+    assert kwargs["timeout"] == llm_module.DEFAULT_LLM_TIMEOUT == 600.0
+
+
+def test_kwargs_set_longer_default_timeout_for_custom_local_models(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("ATTACKGEN_LLM_TIMEOUT", raising=False)
+    config = LLMConfig(
+        provider="Custom",
+        model_name="qwen3:32b",
+        api_base="http://127.0.0.1:11434/v1",
+    )
+    kwargs = _build_litellm_kwargs(config)
+    assert kwargs["timeout"] == llm_module.DEFAULT_CUSTOM_LLM_TIMEOUT == 1800.0
 
 
 def test_kwargs_respect_explicit_config_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -41,12 +54,24 @@ def test_kwargs_respect_explicit_config_timeout(monkeypatch: pytest.MonkeyPatch)
     assert _build_litellm_kwargs(config)["timeout"] == 45.0
 
 
+def test_kwargs_config_timeout_zero_disables_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ATTACKGEN_LLM_TIMEOUT", "90")
+    config = LLMConfig(
+        provider="Custom",
+        model_name="qwen3:32b",
+        api_base="http://127.0.0.1:11434/v1",
+        timeout=0,
+    )
+    assert "timeout" not in _build_litellm_kwargs(config)
+
+
 @pytest.mark.parametrize(
     "env_value, expected",
     [
         ("120", 120.0),
         ("45.5", 45.5),
-        ("0", llm_module.DEFAULT_LLM_TIMEOUT),
         ("-10", llm_module.DEFAULT_LLM_TIMEOUT),
         ("not-a-number", llm_module.DEFAULT_LLM_TIMEOUT),
     ],
@@ -57,6 +82,21 @@ def test_kwargs_timeout_env_override(
     monkeypatch.setenv("ATTACKGEN_LLM_TIMEOUT", env_value)
     config = LLMConfig(provider="OpenAI API", model_name="gpt-5.5", api_key="k")
     assert _build_litellm_kwargs(config)["timeout"] == expected
+
+
+@pytest.mark.parametrize(
+    "env_value", ["0", "0.0", "none", "NONE", "off", "false", "disable", "disabled"]
+)
+def test_kwargs_timeout_env_can_disable_timeout(
+    monkeypatch: pytest.MonkeyPatch, env_value: str
+) -> None:
+    monkeypatch.setenv("ATTACKGEN_LLM_TIMEOUT", env_value)
+    config = LLMConfig(
+        provider="Custom",
+        model_name="qwen3:32b",
+        api_base="http://127.0.0.1:11434/v1",
+    )
+    assert "timeout" not in _build_litellm_kwargs(config)
 
 
 def test_tenacity_is_installed_for_litellms_retry_path() -> None:
