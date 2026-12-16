@@ -9,9 +9,10 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import streamlit as st
 from streamlit.testing.v1 import AppTest
 
-from core.routes import THREAT_GROUP_PAGE
+from core.routes import THREAT_GROUP_PAGE, WELCOME_PAGE
 from core.state import PERSISTED
 
 _PAGE = str(Path(__file__).resolve().parent.parent / THREAT_GROUP_PAGE.path)
@@ -34,7 +35,11 @@ _PAGE = str(Path(__file__).resolve().parent.parent / THREAT_GROUP_PAGE.path)
         ),
     ],
 )
-def test_labels_name_the_matrix_entity(matrix, heading, entity, placeholder, caption):
+def test_labels_name_the_matrix_entity(monkeypatch, matrix, heading, entity, placeholder, caption):
+    # AppTest runs this page alone, so links to its sibling pages cannot resolve.
+    links: list[tuple[str, dict[str, object]]] = []
+    monkeypatch.setattr(st, "page_link", lambda path, **kwargs: links.append((path, kwargs)))
+
     at = AppTest.from_file(_PAGE, default_timeout=180)
     at.query_params[PERSISTED["matrix"]] = matrix
     at.run()
@@ -44,3 +49,4 @@ def test_labels_name_the_matrix_entity(matrix, heading, entity, placeholder, cap
     picker = next(s for s in at.selectbox if s.label == f"Select a {entity} for the scenario")
     assert picker.placeholder == placeholder
     assert caption in [c.value for c in at.caption]
+    assert (WELCOME_PAGE.path, {"label": "Back to Welcome", "icon": "⬅️"}) in links

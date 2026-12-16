@@ -49,10 +49,10 @@ def test_every_registered_page_path_exists() -> None:
     """`st.page_link` raises if a path doesn't match a real page file."""
     from pathlib import Path
 
-    from core.routes import ASSISTANT_PAGE
+    from core.routes import ASSISTANT_PAGE, WELCOME_PAGE
 
     repo_root = Path(__file__).resolve().parent.parent
-    for page in SCENARIO_PAGES + (ASSISTANT_PAGE,):
+    for page in (WELCOME_PAGE, *SCENARIO_PAGES, ASSISTANT_PAGE):
         assert (repo_root / page.path).is_file(), page.path
 
 

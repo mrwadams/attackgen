@@ -16,7 +16,7 @@ from core.assistant import (
     stream_assistant_reply,
 )
 from core.sidebar import render_setup_blockers, render_setup_sidebar
-from core.styles import inject_emoji_fonts, page_heading
+from core.styles import back_link, inject_emoji_fonts, page_heading
 
 st.set_page_config(page_title="AttackGen Assistant", page_icon=":speech_balloon:")
 inject_emoji_fonts()
@@ -32,6 +32,7 @@ if scenario is None:
     # An empty state that can be acted on: the three ways to create a scenario,
     # rather than an instruction to go and find one.
     render_empty_state()
+    back_link()
     st.stop()
 
 render_scenario_identity(scenario)
@@ -143,3 +144,6 @@ def clear_conversation():
 with st.container():
     if st.button("Clear Conversation", key=CLEAR_BUTTON_KEY):
         clear_conversation()
+
+
+back_link()

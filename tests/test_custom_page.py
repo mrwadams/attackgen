@@ -9,19 +9,23 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import streamlit as st
 from streamlit.testing.v1 import AppTest
 
-from core.routes import CUSTOM_PAGE
+from core.routes import CUSTOM_PAGE, WELCOME_PAGE
 from core.state import PERSISTED
 
 _PAGE = str(Path(__file__).resolve().parent.parent / CUSTOM_PAGE.path)
 
 
-def _page(matrix: str) -> AppTest:
+def _page(monkeypatch: pytest.MonkeyPatch, matrix: str) -> tuple[AppTest, list[tuple[str, dict[str, object]]]]:
+    # AppTest runs this page alone, so links to its sibling pages cannot resolve.
+    links: list[tuple[str, dict[str, object]]] = []
+    monkeypatch.setattr(st, "page_link", lambda path, **kwargs: links.append((path, kwargs)))
     at = AppTest.from_file(_PAGE, default_timeout=120)
     at.query_params[PERSISTED["matrix"]] = matrix
     at.run()
-    return at
+    return at, links
 
 
 def _pick_template(at: AppTest, name: str) -> None:
@@ -44,8 +48,10 @@ def _picked_techniques(at: AppTest) -> list[str]:
         ("ATLAS", "LLM Jailbreak", "Enterprise"),
     ],
 )
-def test_switching_matrix_after_a_template_drops_its_techniques(start, template, switch_to):
-    at = _page(start)
+def test_switching_matrix_after_a_template_drops_its_techniques(
+    monkeypatch, start, template, switch_to
+):
+    at, _ = _page(monkeypatch, start)
     _pick_template(at, template)
     assert _picked_techniques(at)
 
@@ -63,8 +69,8 @@ def test_switching_matrix_after_a_template_drops_its_techniques(start, template,
         ("ATLAS", "ATLAS", "`AML.T0051` or `Prompt Injection`"),
     ],
 )
-def test_labels_name_the_matrix_framework(matrix, framework, example):
-    at = _page(matrix)
+def test_labels_name_the_matrix_framework(monkeypatch, matrix, framework, example):
+    at, links = _page(monkeypatch, matrix)
 
     assert f"### Select {framework} Techniques" in [m.value for m in at.markdown]
     assert any(m.label == f"Select {framework} Techniques" for m in at.multiselect)
@@ -72,3 +78,4 @@ def test_labels_name_the_matrix_framework(matrix, framework, example):
         f"Techniques are searchable by either their name or technique ID (e.g. {example})."
         in [i.value for i in at.info]
     )
+    assert (WELCOME_PAGE.path, {"label": "Back to Welcome", "icon": "⬅️"}) in links
