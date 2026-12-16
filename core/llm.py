@@ -270,21 +270,42 @@ def _raw_call(config: LLMConfig, messages: list[dict]) -> str:
     if not choices:
         return ""
     message = getattr(choices[0], "message", None)
-    return (getattr(message, "content", None) or "") if message is not None else ""
+    if message is None:
+        return ""
+    raw_content = getattr(message, "content", None)
+    content = raw_content if isinstance(raw_content, str) else ""
+    reasoning = getattr(message, "reasoning_content", None)
+    if isinstance(reasoning, str) and reasoning.strip() and "<think>" not in content:
+        return f"<think>\n{reasoning}\n</think>\n{content}"
+    return content
 
 
 def _raw_stream(config: LLMConfig, messages: list[dict]) -> Iterator[str]:
     kwargs = _build_litellm_kwargs(config)
     stream = litellm.completion(messages=messages, stream=True, **kwargs)
+    in_reasoning = False
     try:
         for chunk in stream:
             choices = getattr(chunk, "choices", None) or []
             if not choices:
                 continue
             delta = getattr(choices[0], "delta", None)
-            content = getattr(delta, "content", None) if delta is not None else None
-            if content:
+            if delta is None:
+                continue
+            reasoning = getattr(delta, "reasoning_content", None)
+            if isinstance(reasoning, str) and reasoning:
+                if not in_reasoning:
+                    yield "<think>\n"
+                    in_reasoning = True
+                yield reasoning
+            content = getattr(delta, "content", None)
+            if isinstance(content, str) and content:
+                if in_reasoning:
+                    yield "\n</think>\n"
+                    in_reasoning = False
                 yield content
+        if in_reasoning:
+            yield "\n</think>\n"
     finally:
         close = getattr(stream, "close", None)
         if callable(close):
@@ -294,9 +315,13 @@ def _raw_stream(config: LLMConfig, messages: list[dict]) -> Iterator[str]:
 def call_llm(config: LLMConfig, messages: list[dict]) -> str:
     """Generate a single text response from any supported provider.
 
-    Returns the assistant's content as a plain string. Raises on transport
-    errors after LiteLLM has exhausted its retries — callers handle that with
-    a try/except + st.error, the same pattern the old per-provider wrappers used.
+    Returns the assistant's content as a plain string. When a provider returns
+    reasoning via LiteLLM's normalised ``message.reasoning_content`` (and the
+    content does not already contain inline ``<think>`` tags), it is prepended
+    in a ``<think>...</think>`` block so :func:`core.response.clean_model_response`
+    surfaces it uniformly. Raises on transport errors after LiteLLM has
+    exhausted its retries — callers handle that with a try/except + st.error,
+    the same pattern the old per-provider wrappers used.
     """
     client = _get_langsmith_client()
     if client is not None and traceable is not None:
@@ -319,9 +344,13 @@ def call_llm(config: LLMConfig, messages: list[dict]) -> str:
 def call_llm_stream(config: LLMConfig, messages: list[dict]) -> Iterator[str]:
     """Stream text deltas from any supported provider.
 
-    Yields raw assistant content as it arrives. The run_id is published into
-    session_state at the start so the LangSmith feedback widget can pick it
-    up even if the user clicks thumbs-up mid-stream.
+    Yields raw assistant content as it arrives. Providers that emit reasoning
+    via LiteLLM's normalised ``delta.reasoning_content`` have those deltas
+    wrapped in ``<think>...</think>`` so :func:`core.response.stream_filter_thinking`
+    suppresses them live and :func:`core.response.clean_model_response` extracts
+    them afterwards. The run_id is published into session_state at the start so
+    the LangSmith feedback widget can pick it up even if the user clicks
+    thumbs-up mid-stream.
     """
     client = _get_langsmith_client()
     if client is not None and traceable is not None:

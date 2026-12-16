@@ -2,21 +2,26 @@
 
 These prove the builders are Streamlit-free (no `fake_session_state` fixture is
 needed) and pin the load-bearing details: the shared system prompt, the ATLAS
-vs ATTACK branch selection, the AI-uplift append, and the deliberate asymmetry
-that the Custom ATTACK template alone omits the "Write in British English." line.
+vs ATTACK branch selection, the AI-uplift append, British English consistency
+across every scenario template, and alignment between the Page 1/2 prompt
+section outline and `core.summary`'s facilitator quick links.
 """
 
 from __future__ import annotations
+
+import re
 
 from core.ai_uplift import AI_UPLIFT_PROMPT
 from core.prompts import (
     AI_INSIDER_SYSTEM_PROMPT,
     DEFINITIONS_INSTRUCTION,
     SCENARIO_SYSTEM_PROMPT,
+    TABLETOP_SECTIONS_REQUEST,
     build_ai_insider_messages,
     build_custom_messages,
     build_threat_group_messages,
 )
+from core.summary import _QUICK_LINK_KEYWORDS, summarise_scenario
 from data.ai_insider_threats import DEPLOYMENT_ARCHETYPES
 
 BRITISH = "Write in British English."
@@ -31,11 +36,35 @@ def test_definitions_instruction_pinned():
     )
 
 
-def _asks_for_definitions_after_overview(user: str) -> bool:
+def _asks_for_tabletop_sections_and_definitions(user: str) -> bool:
     return (
-        "Immediately after the scenario's opening overview and before the attack narrative, "
-        f"include a section with the heading 'Definitions' containing {DEFINITIONS_INSTRUCTION}" in user
+        TABLETOP_SECTIONS_REQUEST in user
+        and f"2. **Definitions** — {DEFINITIONS_INSTRUCTION}" in user
     )
+
+
+def test_tabletop_sections_align_with_summary_quick_links():
+    """Every facilitator quick link in `core.summary` must be requested by
+    `TABLETOP_SECTIONS_REQUEST` so generated scenarios populate the navigation
+    surface reliably across providers."""
+    headings = re.findall(
+        r"^\d+\.\s+\*\*([^*]+)\*\*", TABLETOP_SECTIONS_REQUEST, re.MULTILINE
+    )
+    assert headings[:3] == [
+        "Scenario Title & Overview",
+        "Definitions",
+        "Attack Narrative & Kill Chain",
+    ]
+    synthetic_markdown = "\n\n".join(
+        [
+            f"# {headings[0]}\n\nOpening overview paragraph.",
+            *(f"## {heading}\n\nDetails." for heading in headings[1:]),
+        ]
+    )
+    summary = summarise_scenario(synthetic_markdown)
+    found_labels = {label for label, _section in summary.quick_links}
+    expected_labels = {label for label, _keywords in _QUICK_LINK_KEYWORDS}
+    assert found_labels == expected_labels
 
 
 def test_scenario_system_prompt_pinned():
@@ -81,13 +110,13 @@ class TestThreatGroupMessages:
         assert "MITRE ATLAS case study" in msgs[1]["content"]
         assert BRITISH in msgs[1]["content"]
 
-    def test_both_branches_ask_for_definitions(self):
+    def test_both_branches_ask_for_tabletop_sections_and_definitions(self):
         for matrix in ("Enterprise", "ATLAS"):
             user = build_threat_group_messages(
                 matrix=matrix, selected_group_alias="APT29", kill_chain_string="x",
                 industry="F", company_size="L",
             )[1]["content"]
-            assert _asks_for_definitions_after_overview(user), matrix
+            assert _asks_for_tabletop_sections_and_definitions(user), matrix
 
     def test_ai_uplift_appends_only_when_true(self):
         base = build_threat_group_messages(
@@ -103,9 +132,8 @@ class TestThreatGroupMessages:
 
 
 class TestCustomMessages:
-    def test_attack_template_omits_british_english(self):
-        """Regression guard: page 2's ATTACK template alone drops the British
-        English line. Must not be normalised when lifted to core/prompts.py."""
+    def test_attack_template_includes_british_english(self):
+        """All Page 1/2 templates consistently request British English."""
         user = build_custom_messages(
             matrix="Enterprise",
             selected_techniques_string="T1059",
@@ -113,7 +141,7 @@ class TestCustomMessages:
             industry="Finance",
             company_size="Large",
         )[1]["content"]
-        assert BRITISH not in user
+        assert BRITISH in user
         assert "T1059" in user
 
     def test_atlas_template_keeps_british_english(self):
@@ -128,13 +156,13 @@ class TestCustomMessages:
         assert "AML.T0051" in user
         assert "Prompt Injection Attack" in user
 
-    def test_both_branches_ask_for_definitions(self):
+    def test_both_branches_ask_for_tabletop_sections_and_definitions(self):
         for matrix in ("Enterprise", "ATLAS"):
             user = build_custom_messages(
                 matrix=matrix, selected_techniques_string="T1059", template_info="",
                 industry="F", company_size="L",
             )[1]["content"]
-            assert _asks_for_definitions_after_overview(user), matrix
+            assert _asks_for_tabletop_sections_and_definitions(user), matrix
 
 
 class TestAiInsiderMessages:
