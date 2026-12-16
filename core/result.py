@@ -47,9 +47,10 @@ class Result:
     ``layer`` is the Navigator layer as ``(json, filename)``; ``defense`` the
     Detection & Response companion and ``defense_report`` the structured
     report a narrative retry rebuilds its prompt from. ``run_id`` pins
-    feedback to the LangSmith run that generated this Result. ``original``
-    and ``applied_at`` are set by the first Apply and cleared by Revert to
-    original.
+    feedback to the LangSmith run that generated this Result. ``thinking``
+    holds the model's extracted ``<think>`` reasoning, when present.
+    ``original`` and ``applied_at`` are set by the first Apply and cleared by
+    Revert to original.
     """
 
     page_id: str
@@ -60,6 +61,7 @@ class Result:
     defense: DefenseCompanion | None = None
     defense_report: dict | None = None
     run_id: str | None = None
+    thinking: str | None = None
     original: Original | None = None
     applied_at: str | None = None
 
