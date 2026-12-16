@@ -40,7 +40,7 @@ Path A tools:
 - `get_kill_chain(matrix, group, seed?, industry?, company_size?)` — the kill
   chain (one technique per phase for ATT&CK; full procedure for ATLAS).
 - `get_detection_report(matrix, technique_ids)` — the Detection & Response join
-  (ATT&CK v18 detection strategies + analytics + mitigations).
+  (ATT&CK v18+ detection strategies + analytics + mitigations).
 - `get_navigator_layer(matrix, technique_ids, name?, description?)` — optional
   Navigator layer JSON for a coverage visual.
 
