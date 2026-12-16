@@ -185,6 +185,112 @@ def test_each_target_keeps_its_own_conversation(monkeypatch):
     assert "Scenario turn." in _chat_text(at)
 
 
+def _apply_button(at: AppTest):
+    return next(b for b in at.button if b.label == "Apply changes to downloads")
+
+
+def _captions_text(at: AppTest) -> str:
+    return "\n".join(c.value for c in at.caption)
+
+
+def test_apply_button_requires_both_a_user_turn_and_complete_setup(monkeypatch):
+    monkeypatch.setattr("core.sidebar.load_dotenv", lambda *_a, **_k: False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setattr("core.assistant.call_llm_stream", lambda _c, _m: iter(["Done."]))
+    apply_calls: list[bool] = []
+
+    def _call_llm(_config, _messages):
+        apply_calls.append(True)
+        return "# Revised scenario"
+
+    monkeypatch.setattr("core.assistant.call_llm", _call_llm)
+
+    at = _page(monkeypatch)
+
+    # Complete setup, no user turn yet: Apply is disabled with the chat prompt caption.
+    assert _apply_button(at).disabled is True
+    assert "Ask for at least one change" in _captions_text(at)
+
+    # After a user turn with complete setup: Apply is enabled and neither helper shows.
+    at.chat_input[0].set_value("Shorten it.").run()
+    assert not at.exception
+    assert _apply_button(at).disabled is False
+    assert "Ask for at least one change" not in _captions_text(at)
+    assert "Complete the Setup requirements above" not in _captions_text(at)
+
+    # Switching to a provider without credentials makes setup incomplete even
+    # though the conversation already has a user turn: Apply must disable again
+    # and explain the Setup blocker rather than asking for another chat turn.
+    provider_select = next(
+        s for s in at.sidebar.selectbox if s.label == "Model provider"
+    )
+    provider_select.set_value("Anthropic API").run()
+    assert not at.exception
+    assert "Shorten it." in _chat_text(at)
+    assert at.chat_input[0].disabled is True
+    assert _apply_button(at).disabled is True
+    assert "Complete the Setup requirements above" in _captions_text(at)
+    assert "Ask for at least one change" not in _captions_text(at)
+    assert apply_calls == []
+
+    # Completing Setup (entering the Anthropic API key) re-enables Apply and lets it run.
+    api_key_input = next(
+        t for t in at.sidebar.text_input if t.label == "Anthropic API key"
+    )
+    api_key_input.set_value("sk-ant-test").run()
+    assert not at.exception
+    assert _apply_button(at).disabled is False
+    assert "Complete the Setup requirements above" not in _captions_text(at)
+    assert "Ask for at least one change" not in _captions_text(at)
+
+    _apply_button(at).click().run()
+    assert not at.exception
+    assert len(apply_calls) == 1
+    assert at.session_state[_RESULT_KEY].text == "# Revised scenario"
+
+
+def test_apply_handler_does_not_call_run_apply_when_setup_is_incomplete(monkeypatch):
+    """Defensive guard: even if the Apply button somehow returns True while
+    setup.complete is False, run_apply must not be invoked."""
+    monkeypatch.setattr("core.sidebar.load_dotenv", lambda *_a, **_k: False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setattr("core.assistant.call_llm_stream", lambda _c, _m: iter(["Done."]))
+
+    at = _page(monkeypatch)
+    at.chat_input[0].set_value("Shorten it.").run()
+    assert not at.exception
+
+    real_button = st.button
+    observed_disabled: list[bool] = []
+
+    def _force_apply_click(label, *args, **kwargs):
+        result = real_button(label, *args, **kwargs)
+        if label == "Apply changes to downloads":
+            observed_disabled.append(bool(kwargs.get("disabled")))
+            return True
+        return result
+
+    apply_calls: list[dict[str, object]] = []
+
+    def _unexpected_apply(*args, **kwargs):
+        apply_calls.append({"args": args, "kwargs": kwargs})
+        return []
+
+    monkeypatch.setattr(st, "button", _force_apply_click)
+    monkeypatch.setattr("core.assistant.run_apply", _unexpected_apply)
+
+    provider_select = next(
+        s for s in at.sidebar.selectbox if s.label == "Model provider"
+    )
+    provider_select.set_value("Anthropic API").run()
+
+    assert not at.exception
+    assert not at.error
+    assert observed_disabled == [True]
+    assert apply_calls == []
+    assert at.session_state[_RESULT_KEY].text == _SCENARIO
+
+
 _TARGET_NAMES = {"scenario", "defense", "both"}
 
 
