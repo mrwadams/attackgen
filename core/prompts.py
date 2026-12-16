@@ -10,10 +10,11 @@ Nothing in this module imports Streamlit. The AI-uplift toggle is passed in as
 an explicit ``ai_uplift`` boolean (via ``core.ai_uplift.append_ai_uplift``)
 rather than read from session state, keeping the builders pure.
 
-The template strings are lifted **verbatim** from the pages, including their
-leading/trailing whitespace and the deliberate asymmetry that
-``CUSTOM_ATTACK_TEMPLATE`` alone omits the "Write in British English." line —
-do not "tidy" these; ``tests/test_prompts.py`` pins them.
+All four Threat Group and Custom templates (pages 1 & 2) share
+``TABLETOP_SECTIONS_REQUEST`` and end with ``"Write in British English."``.
+The requested Markdown section headings align with ``core/summary.py``'s
+quick-link keywords so facilitator navigation works consistently across
+providers. ``tests/test_prompts.py`` verifies that contract.
 """
 
 from __future__ import annotations
@@ -44,10 +45,10 @@ SCENARIO_SYSTEM_PROMPT = (
 )
 
 
-# The Definitions section every scenario prompt asks for. The AI-insider
-# template lists DEFINITIONS_INSTRUCTION as a numbered section. The four Threat
-# Group/Custom templates have no section list, so their ``{definitions}`` slot
-# takes DEFINITIONS_SECTION_REQUEST, which also says where the section goes.
+# The Definitions section every scenario prompt asks for. Both
+# TABLETOP_SECTIONS_REQUEST (pages 1 & 2) and AI_INSIDER_HUMAN_TEMPLATE
+# (page 3) place it immediately after the opening overview and before the
+# attack narrative.
 DEFINITIONS_INSTRUCTION = (
     "a bullet list defining the technical terms, acronyms and framework identifiers "
     "(for example technique names and IDs, STRIDE codes or the deployment archetype) "
@@ -55,9 +56,30 @@ DEFINITIONS_INSTRUCTION = (
     "terms the scenario uses."
 )
 
-DEFINITIONS_SECTION_REQUEST = (
-    "Immediately after the scenario's opening overview and before the attack narrative, "
-    "include a section with the heading 'Definitions' containing " + DEFINITIONS_INSTRUCTION
+# Shared facilitator-ready section outline for pages 1 & 2 (Threat Group and
+# Custom). Section headings align with core/summary.py's _QUICK_LINK_KEYWORDS
+# so generated scenarios populate the facilitator quick links reliably across
+# models and providers.
+TABLETOP_SECTIONS_REQUEST = (
+    "Structure your response as a facilitator-ready tabletop exercise using Markdown "
+    "headings for the following sections:\n\n"
+    "1. **Scenario Title & Overview** — a short, evocative level-1 heading (`#`) and an "
+    "opening overview paragraph summarising the threat, target environment, and exercise scope.\n"
+    f"2. **Definitions** — {DEFINITIONS_INSTRUCTION}\n"
+    "3. **Attack Narrative & Kill Chain** — a realistic, step-by-step account of how the "
+    "attack unfolds across the provided techniques and phases.\n"
+    "4. **Injects** — a time-sequenced set of facilitator injects (alerts, logs, user reports, "
+    "or escalations) that advance the exercise through the kill chain.\n"
+    "5. **Discussion Questions** — targeted questions for each phase to test detection, "
+    "containment, eradication, recovery, and communication decisions.\n"
+    "6. **Success Criteria** — clear objectives and expected outcomes that define an "
+    "effective incident response.\n"
+    "7. **Metrics** — measurable indicators (such as MTTD, MTTC, MTTR, and escalation "
+    "timings) to evaluate team performance.\n"
+    "8. **Artefacts** — sample indicators, log excerpts, alerts, or evidence participants "
+    "can inspect during the exercise.\n"
+    "9. **Rules of Engagement** — exercise scope, assumptions, safety boundaries, and "
+    "ground rules for facilitators and participants."
 )
 
 
@@ -78,7 +100,7 @@ Create an incident response testing scenario based on this AI/ML attack case stu
 
 Focus on realistic attack vectors that target AI/ML infrastructure, including model manipulation, data poisoning, adversarial inputs, and AI supply chain attacks.
 
-{definitions}
+{sections}
 
 Your response should be well structured and formatted using Markdown. Write in British English.
 """
@@ -94,15 +116,13 @@ Threat actor group '{selected_group_alias}' is planning to target the company us
 **Your task:**
 Create an incident response testing scenario based on the information provided. The goal of the scenario is to test the company's incident response capabilities against the identified threat actor group, focusing on the {matrix} environment.
 
-{definitions}
+{sections}
 
 Your response should be well structured and formatted using Markdown. Write in British English.
 """
 
 
 # --- Custom (page 2) human templates ---
-# NOTE: CUSTOM_ATTACK_TEMPLATE deliberately does NOT end with "Write in British
-# English." — unlike the other three templates. Preserved verbatim from page 2.
 
 CUSTOM_ATLAS_TEMPLATE = """
 **Background information:**
@@ -119,7 +139,7 @@ Create a custom incident response testing scenario focused on adversarial ML att
 
 Focus on realistic attack vectors that target AI/ML infrastructure, including model manipulation, data poisoning, adversarial inputs, prompt injection, and AI supply chain attacks.
 
-{definitions}
+{sections}
 
 Your response should be well structured and formatted using Markdown. Write in British English.
 """
@@ -136,9 +156,9 @@ The threat actor is known to use the following ATT&CK techniques from the {matri
 **Your task:**
 Create a custom incident response testing scenario based on the information provided. The goal of the scenario is to test the company's incident response capabilities against a threat actor group that uses the identified ATT&CK techniques.
 
-{definitions}
+{sections}
 
-Your response should be well structured and formatted using Markdown.
+Your response should be well structured and formatted using Markdown. Write in British English.
 """
 
 
@@ -159,7 +179,7 @@ def build_threat_group_messages(
         selected_group_alias=selected_group_alias,
         kill_chain_string=kill_chain_string,
         matrix=matrix,
-        definitions=DEFINITIONS_SECTION_REQUEST,
+        sections=TABLETOP_SECTIONS_REQUEST,
     )
     user_content = append_ai_uplift(user_content, ai_uplift)
     return [
@@ -185,7 +205,7 @@ def build_custom_messages(
         selected_techniques_string=selected_techniques_string,
         template_info=template_info,
         matrix=matrix,
-        definitions=DEFINITIONS_SECTION_REQUEST,
+        sections=TABLETOP_SECTIONS_REQUEST,
     )
     user_content = append_ai_uplift(user_content, ai_uplift)
     return [

@@ -55,11 +55,11 @@ def stream_filter_thinking(deltas: Iterable[str]) -> Iterator[str]:
 
 
 def clean_model_response(text: str) -> tuple[str | None, str]:
-    """Pull out ``<think>...</think>`` reasoning and strip an outer Markdown fence.
+    """Pull out all ``<think>...</think>`` reasoning blocks and strip an outer Markdown fence.
 
-    Some reasoning models wrap their chain-of-thought in ``<think>`` tags; we
-    surface that separately so pages can show it in an expander while keeping
-    the main scenario clean.
+    Some reasoning models wrap their chain-of-thought in ``<think>`` tags (or
+    emit multiple reasoning blocks); we join every non-empty block so pages can
+    show the full reasoning in an expander while keeping the main scenario clean.
 
     A fence is removed only when it wraps the whole reply. A ```` ```markdown ````
     or ```` ```md ```` wrapper is removed, keeping any code blocks inside it,
@@ -71,8 +71,12 @@ def clean_model_response(text: str) -> tuple[str | None, str]:
 
     Returns ``(thinking_or_None, cleaned)``.
     """
-    match = re.search(r"<think>(.*?)</think>", text, re.DOTALL)
-    thinking = match.group(1).strip() if match else None
+    blocks = [
+        block.strip()
+        for block in re.findall(r"<think>(.*?)</think>", text, re.DOTALL)
+        if block.strip()
+    ]
+    thinking = "\n\n".join(blocks) if blocks else None
     cleaned = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
     outer = _OUTER_FENCE.fullmatch(cleaned)
     if outer and (

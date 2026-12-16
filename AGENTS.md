@@ -32,7 +32,7 @@ The browser checks (`pytest -m browser`) skip themselves when Playwright or Chro
 
 - New Anthropic models: set `supports_temperature=False` in `core/models.py` unless you have checked the model accepts one. Claude 4.7 and later return a 400.
 - `LANGCHAIN_API_KEY` goes in `.streamlit/secrets.toml`, not `.env`. That one setting enables both tracing and the feedback widget.
-- The template strings in `core/prompts.py` are pinned verbatim by `tests/test_prompts.py`, quirks included. Do not tidy them.
+- Keep the Page 1/2 prompt section headings in `core/prompts.py` (`TABLETOP_SECTIONS_REQUEST`) aligned with `core/summary.py`'s `_QUICK_LINK_KEYWORDS` so facilitator quick links stay populated across providers; `tests/test_prompts.py` verifies that contract.
 - `skills/attackgen-tabletop/` describes the AI-insider prompt and templates in prose. When you change `data/ai_insider_threats.py` or the AI-insider prompt's sections in `core/prompts.py`, update `SKILL.md` and `references/ai-insider-format.md` to match.
 
 ## Releasing
