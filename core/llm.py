@@ -115,6 +115,54 @@ def _get_langsmith_client() -> Client | None:
 # ---------------------------------------------------------------------------
 
 
+# Default per-request timeouts in seconds:
+# - Cloud providers get 10 minutes to accommodate frontier reasoning models.
+# - Custom (Ollama, LM Studio, local/self-hosted) endpoints get 30 minutes
+#   because local inference routinely takes much longer.
+# Either can be overridden (or disabled with `0`/`none`/`off`) via
+# `ATTACKGEN_LLM_TIMEOUT` or `LLMConfig.timeout`.
+DEFAULT_LLM_TIMEOUT = 600.0
+DEFAULT_CUSTOM_LLM_TIMEOUT = 1800.0
+
+_DISABLE_TIMEOUT_VALUES = frozenset({"0", "none", "off", "false", "disable", "disabled"})
+
+
+def _default_timeout_for(config: LLMConfig) -> float:
+    return (
+        DEFAULT_CUSTOM_LLM_TIMEOUT
+        if config.provider == "Custom"
+        else DEFAULT_LLM_TIMEOUT
+    )
+
+
+def _resolve_timeout(config: LLMConfig) -> float | None:
+    """Resolve the LiteLLM request timeout in seconds, or ``None`` when disabled.
+
+    Precedence:
+    1. Explicit ``config.timeout`` (``<= 0`` disables the timeout).
+    2. ``ATTACKGEN_LLM_TIMEOUT`` env var (``0``/``none``/``off``/``false``/
+       ``disabled`` disables the timeout; a positive float overrides it).
+    3. Provider default: ``DEFAULT_CUSTOM_LLM_TIMEOUT`` (1800s) for ``Custom``
+       endpoints, ``DEFAULT_LLM_TIMEOUT`` (600s) for cloud providers.
+    """
+    if config.timeout is not None:
+        return float(config.timeout) if config.timeout > 0 else None
+    raw = os.getenv("ATTACKGEN_LLM_TIMEOUT")
+    if raw is not None and raw.strip():
+        normalised = raw.strip().lower()
+        if normalised in _DISABLE_TIMEOUT_VALUES:
+            return None
+        try:
+            parsed = float(normalised)
+        except ValueError:
+            parsed = -1.0
+        if parsed == 0:
+            return None
+        if parsed > 0:
+            return parsed
+    return _default_timeout_for(config)
+
+
 def _accepts_temperature(config: LLMConfig) -> bool:
     """Whether this model accepts a custom sampling temperature.
 
@@ -154,6 +202,10 @@ def _build_litellm_kwargs(config: LLMConfig) -> dict:
         # provider SDK, which uses exponential backoff and respects Retry-After.
         "num_retries": 3,
     }
+
+    timeout = _resolve_timeout(config)
+    if timeout is not None:
+        kwargs["timeout"] = timeout
 
     # Only send temperature to models that accept a custom value.
     if _accepts_temperature(config):
@@ -214,15 +266,29 @@ def _stash_run_id(run_id) -> None:
 def _raw_call(config: LLMConfig, messages: list[dict]) -> str:
     kwargs = _build_litellm_kwargs(config)
     response = litellm.completion(messages=messages, **kwargs)
-    return response.choices[0].message.content or ""
+    choices = getattr(response, "choices", None) or []
+    if not choices:
+        return ""
+    message = getattr(choices[0], "message", None)
+    return (getattr(message, "content", None) or "") if message is not None else ""
 
 
 def _raw_stream(config: LLMConfig, messages: list[dict]) -> Iterator[str]:
     kwargs = _build_litellm_kwargs(config)
-    for chunk in litellm.completion(messages=messages, stream=True, **kwargs):
-        delta = chunk.choices[0].delta.content
-        if delta:
-            yield delta
+    stream = litellm.completion(messages=messages, stream=True, **kwargs)
+    try:
+        for chunk in stream:
+            choices = getattr(chunk, "choices", None) or []
+            if not choices:
+                continue
+            delta = getattr(choices[0], "delta", None)
+            content = getattr(delta, "content", None) if delta is not None else None
+            if content:
+                yield content
+    finally:
+        close = getattr(stream, "close", None)
+        if callable(close):
+            close()
 
 
 def call_llm(config: LLMConfig, messages: list[dict]) -> str:
