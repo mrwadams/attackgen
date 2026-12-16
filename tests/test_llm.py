@@ -9,10 +9,12 @@ import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
 import core.llm as llm_module
+from core.response import clean_model_response, stream_filter_thinking
 from core.schemas import LLMConfig
 
 _build_litellm_kwargs = llm_module._build_litellm_kwargs
@@ -487,3 +489,278 @@ def test_langsmith_client_returns_none_without_enabling_tracing_when_unconfigure
 
     assert llm_module._get_langsmith_client() is None
     assert os.getenv("LANGCHAIN_TRACING_V2") is None
+
+
+# ---------------------------------------------------------------------------
+# LiteLLM normalised reasoning_content extraction (non-streaming & streaming)
+# ---------------------------------------------------------------------------
+
+
+def test_call_llm_wraps_reasoning_content_for_clean_model_response(
+    disable_langsmith, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import litellm
+
+    response = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(
+                    reasoning_content="step 1\nstep 2",
+                    content="# Scenario\n\nBody.",
+                )
+            )
+        ]
+    )
+    monkeypatch.setattr(litellm, "completion", lambda **_k: response)
+    config = LLMConfig(provider="OpenAI API", model_name="gpt-5.5", api_key="k")
+
+    raw = call_llm(config, [{"role": "user", "content": "hi"}])
+    assert raw == "<think>\nstep 1\nstep 2\n</think>\n# Scenario\n\nBody."
+
+    thinking, cleaned = clean_model_response(raw)
+    assert thinking == "step 1\nstep 2"
+    assert cleaned == "# Scenario\n\nBody."
+
+
+def test_call_llm_does_not_duplicate_inline_think_tags(
+    disable_langsmith, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import litellm
+
+    response = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(
+                    reasoning_content="duplicated reasoning",
+                    content="<think>inline reasoning</think>\n# Scenario",
+                )
+            )
+        ]
+    )
+    monkeypatch.setattr(litellm, "completion", lambda **_k: response)
+    config = LLMConfig(provider="OpenAI API", model_name="gpt-5.5", api_key="k")
+
+    raw = call_llm(config, [{"role": "user", "content": "hi"}])
+    assert raw == "<think>inline reasoning</think>\n# Scenario"
+
+
+def test_call_llm_ignores_empty_or_non_string_reasoning_content(
+    disable_langsmith, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import litellm
+
+    config = LLMConfig(provider="OpenAI API", model_name="gpt-5.5", api_key="k")
+    for reasoning in (None, "", "   \n ", MagicMock()):
+        msg = MagicMock()
+        msg.content = "plain answer"
+        msg.reasoning_content = reasoning
+        monkeypatch.setattr(
+            litellm,
+            "completion",
+            lambda _m=msg, **_k: SimpleNamespace(choices=[SimpleNamespace(message=_m)]),
+        )
+        assert call_llm(config, [{"role": "user", "content": "hi"}]) == "plain answer"
+
+
+def test_call_llm_handles_reasoning_only_without_content(
+    disable_langsmith, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import litellm
+
+    response = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(
+                    reasoning_content="ran out of tokens while thinking",
+                    content=None,
+                )
+            )
+        ]
+    )
+    monkeypatch.setattr(litellm, "completion", lambda **_k: response)
+    config = LLMConfig(provider="OpenAI API", model_name="gpt-5.5", api_key="k")
+
+    raw = call_llm(config, [{"role": "user", "content": "hi"}])
+    thinking, cleaned = clean_model_response(raw)
+    assert thinking == "ran out of tokens while thinking"
+    assert cleaned == ""
+
+
+def test_call_llm_stream_wraps_reasoning_content_and_filters_live(
+    disable_langsmith, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import litellm
+
+    chunks_in = [
+        SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(reasoning_content="first ", content="")
+                )
+            ]
+        ),
+        SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(reasoning_content="thought", content=None)
+                )
+            ]
+        ),
+        SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(reasoning_content=None, content="# Scenario\n")
+                )
+            ]
+        ),
+        SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(reasoning_content=None, content="Body.")
+                )
+            ]
+        ),
+    ]
+    monkeypatch.setattr(litellm, "completion", lambda **_k: iter(chunks_in))
+    config = LLMConfig(provider="OpenAI API", model_name="gpt-5.5", api_key="k")
+
+    raw_chunks = list(
+        llm_module.call_llm_stream(config, [{"role": "user", "content": "hi"}])
+    )
+    assert raw_chunks == [
+        "<think>\n",
+        "first ",
+        "thought",
+        "\n</think>\n",
+        "# Scenario\n",
+        "Body.",
+    ]
+
+    visible = "".join(stream_filter_thinking(raw_chunks))
+    assert "first " not in visible
+    assert "thought" not in visible
+    assert visible.strip() == "# Scenario\nBody."
+
+    thinking, cleaned = clean_model_response("".join(raw_chunks))
+    assert thinking == "first thought"
+    assert cleaned == "# Scenario\nBody."
+
+
+def test_call_llm_stream_handles_interleaved_reasoning_blocks(
+    disable_langsmith, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import litellm
+
+    chunks_in = [
+        SimpleNamespace(
+            choices=[SimpleNamespace(delta=SimpleNamespace(reasoning_content="plan 1"))]
+        ),
+        SimpleNamespace(
+            choices=[SimpleNamespace(delta=SimpleNamespace(content="Part 1."))]
+        ),
+        SimpleNamespace(
+            choices=[SimpleNamespace(delta=SimpleNamespace(reasoning_content="plan 2"))]
+        ),
+        SimpleNamespace(
+            choices=[SimpleNamespace(delta=SimpleNamespace(content="Part 2."))]
+        ),
+    ]
+    monkeypatch.setattr(litellm, "completion", lambda **_k: iter(chunks_in))
+    config = LLMConfig(provider="OpenAI API", model_name="gpt-5.5", api_key="k")
+
+    raw_chunks = list(
+        llm_module.call_llm_stream(config, [{"role": "user", "content": "hi"}])
+    )
+    visible = "".join(stream_filter_thinking(raw_chunks))
+    assert "plan 1" not in visible
+    assert "plan 2" not in visible
+    assert "Part 1." in visible and "Part 2." in visible
+
+    thinking, cleaned = clean_model_response("".join(raw_chunks))
+    assert thinking == "plan 1\n\nplan 2"
+    assert "Part 1." in cleaned and "Part 2." in cleaned
+    assert "plan 1" not in cleaned and "plan 2" not in cleaned
+
+
+def test_call_llm_stream_closes_think_block_when_only_reasoning_arrives(
+    disable_langsmith, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import litellm
+
+    chunks_in = [
+        SimpleNamespace(
+            choices=[
+                SimpleNamespace(delta=SimpleNamespace(reasoning_content="only "))
+            ]
+        ),
+        SimpleNamespace(
+            choices=[
+                SimpleNamespace(delta=SimpleNamespace(reasoning_content="thinking"))
+            ]
+        ),
+    ]
+    monkeypatch.setattr(litellm, "completion", lambda **_k: iter(chunks_in))
+    config = LLMConfig(provider="OpenAI API", model_name="gpt-5.5", api_key="k")
+
+    raw_chunks = list(
+        llm_module.call_llm_stream(config, [{"role": "user", "content": "hi"}])
+    )
+    assert raw_chunks == ["<think>\n", "only ", "thinking", "\n</think>\n"]
+    assert "".join(stream_filter_thinking(raw_chunks)) == "\n"
+    thinking, cleaned = clean_model_response("".join(raw_chunks))
+    assert thinking == "only thinking"
+    assert cleaned == ""
+
+
+def test_call_llm_stream_ignores_non_string_reasoning_and_handles_early_close(
+    disable_langsmith, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import litellm
+
+    closed = False
+
+    class _FakeStream:
+        def __init__(self) -> None:
+            mock_delta = MagicMock()
+            mock_delta.reasoning_content = MagicMock()
+            mock_delta.content = "visible"
+            self._items = iter(
+                [
+                    SimpleNamespace(choices=[SimpleNamespace(delta=mock_delta)]),
+                    SimpleNamespace(
+                        choices=[
+                            SimpleNamespace(
+                                delta=SimpleNamespace(reasoning_content="mid-thought")
+                            )
+                        ]
+                    ),
+                    SimpleNamespace(
+                        choices=[
+                            SimpleNamespace(
+                                delta=SimpleNamespace(reasoning_content="never read")
+                            )
+                        ]
+                    ),
+                ]
+            )
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            return next(self._items)
+
+        def close(self) -> None:
+            nonlocal closed
+            closed = True
+
+    monkeypatch.setattr(litellm, "completion", lambda **_k: _FakeStream())
+    config = LLMConfig(provider="OpenAI API", model_name="gpt-5.5", api_key="k")
+
+    gen = llm_module.call_llm_stream(config, [{"role": "user", "content": "hi"}])
+    assert next(gen) == "visible"
+    assert next(gen) == "<think>\n"
+    assert next(gen) == "mid-thought"
+    gen.close()
+
+    assert closed is True
