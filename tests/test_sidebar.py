@@ -9,7 +9,11 @@ import pytest
 import streamlit as st
 
 import core.sidebar as sidebar_module
-from core.sidebar import INDUSTRIES, get_setup_state, is_valid_api_base, render_setup_sidebar
+
+INDUSTRIES = sidebar_module.INDUSTRIES
+get_setup_state = sidebar_module.get_setup_state
+is_valid_api_base = sidebar_module.is_valid_api_base
+render_setup_sidebar = sidebar_module.render_setup_sidebar
 
 
 def test_persisted_selections_and_environment_credential_are_complete() -> None:
