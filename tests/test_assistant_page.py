@@ -18,7 +18,7 @@ from streamlit.testing.v1 import AppTest
 from core.detections import DefenseCompanion
 from core.request import ScenarioRequest
 from core.result import HANDOFF_KEY, Original, Result
-from core.routes import ASSISTANT_PAGE
+from core.routes import ASSISTANT_PAGE, WELCOME_PAGE
 from core.schemas import MODEL_KEY, PROVIDER_KEY
 from core.sidebar import COMPANY_SIZES
 
@@ -183,6 +183,40 @@ def test_each_target_keeps_its_own_conversation(monkeypatch):
     assert "Scenario turn." not in _chat_text(at)
     _pick(at, "Scenario")
     assert "Scenario turn." in _chat_text(at)
+
+
+def test_assistant_renders_back_link_in_empty_state(monkeypatch):
+    links: list[tuple[str, dict[str, object]]] = []
+    monkeypatch.setattr(st, "page_link", lambda path, **kwargs: links.append((path, kwargs)))
+
+    at = AppTest.from_file(_PAGE, default_timeout=60)
+    at.run()
+
+    assert not at.exception
+    assert (WELCOME_PAGE.path, {"label": "Back to Welcome", "icon": "⬅️"}) in links
+
+
+def test_assistant_renders_back_link_with_active_scenario(monkeypatch):
+    links: list[tuple[str, dict[str, object]]] = []
+    monkeypatch.setattr(st, "page_link", lambda path, **kwargs: links.append((path, kwargs)))
+
+    at = AppTest.from_file(_PAGE, default_timeout=60)
+    at.session_state[PROVIDER_KEY] = "OpenAI API"
+    at.session_state[MODEL_KEY] = "gpt-5.5"
+    at.session_state["matrix"] = "Enterprise"
+    at.session_state["industry"] = "Finance / Banking"
+    at.session_state["company_size"] = COMPANY_SIZES[1]
+    at.session_state[_RESULT_KEY] = Result(
+        page_id="threat_group",
+        text=_SCENARIO,
+        filename=_SCENARIO_FILE,
+        request=ScenarioRequest(captured_at="2026-09-08T09:30:00+00:00"),
+    )
+    at.session_state[HANDOFF_KEY] = "threat_group"
+    at.run()
+
+    assert not at.exception
+    assert (WELCOME_PAGE.path, {"label": "Back to Welcome", "icon": "⬅️"}) in links
 
 
 _TARGET_NAMES = {"scenario", "defense", "both"}

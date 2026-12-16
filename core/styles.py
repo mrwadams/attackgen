@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import streamlit as st
 
+from core.routes import WELCOME_PAGE
+
 _EMOJI_FONT_CSS = """
 <style>
 [data-testid="stWidgetLabel"] p,
@@ -34,8 +36,10 @@ def page_heading(title: str) -> None:
 
 
 def back_link() -> None:
-    """Render the link back to the Welcome page."""
-    st.markdown(
-        '<a href="/" style="display: inline-block; padding: 5px 20px; color: white; text-align: center; text-decoration: none; font-size: 16px; border-radius: 4px;">⬅️ Back</a>',
-        unsafe_allow_html=True,
-    )
+    """Render the in-app link back to the Welcome page.
+
+    Uses ``st.page_link`` instead of a raw HTML anchor so returning to Welcome
+    stays within Streamlit's multipage router (preserving ``st.session_state``)
+    and inherits the active theme's text colour.
+    """
+    st.page_link(WELCOME_PAGE.path, label="Back to Welcome", icon="⬅️")
