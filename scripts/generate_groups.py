@@ -41,7 +41,8 @@ def build_rows(bundle_path: Path) -> list[dict]:
         url = _attack_url(group)
         if url:
             rows.append({"group": group["name"], "url": url})
-    # Case-insensitive sort to match the existing dropdown ordering.
+    # Keep data/groups*.json diffs stable and readable between refreshes.
+    # list_usable_scenario_options applies natural sorting for display.
     rows.sort(key=lambda row: row["group"].lower())
     return rows
 
