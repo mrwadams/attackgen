@@ -56,26 +56,58 @@ GEMINI_SAFETY_SETTINGS = [
 
 
 # ---------------------------------------------------------------------------
-# LangSmith setup — optional. Kept for the existing feedback widget.
+# LangSmith setup — optional, resolved lazily. Kept for the feedback widget.
 # ---------------------------------------------------------------------------
-
-# Configure LangSmith for any page that calls `call_llm`. Previously each page
-# set these at the top of its script; we centralise so a page can't forget to
-# (page 4 didn't), and so adding a fifth page doesn't mean copying the block
-# again.
-os.environ.setdefault("LANGCHAIN_TRACING_V2", "true")
-os.environ.setdefault("LANGCHAIN_ENDPOINT", "https://api.smith.langchain.com")
-os.environ.setdefault("LANGCHAIN_PROJECT", "AttackGen")
 
 try:
     from langsmith import Client
     from langsmith.run_helpers import traceable
-
-    _langsmith_api_key = os.getenv("LANGCHAIN_API_KEY")
-    _langsmith_client: Client | None = Client() if _langsmith_api_key else None
 except Exception:
-    _langsmith_client = None
+    Client = None  # type: ignore[assignment]
     traceable = None  # type: ignore[assignment]
+
+_langsmith_clients: dict[str, Client] = {}
+
+
+def _get_langsmith_api_key() -> str | None:
+    """Resolve the LangSmith API key from the environment or Streamlit secrets.
+
+    Checks ``os.getenv("LANGCHAIN_API_KEY")`` first (supporting headless/MCP
+    callers with a shell env var), then falls back to
+    ``st.secrets["LANGCHAIN_API_KEY"]`` so a key stored only in
+    ``.streamlit/secrets.toml`` enables tracing even when ``core.llm`` is
+    imported before Streamlit lazily parses ``secrets.toml``.
+    """
+    api_key = os.getenv("LANGCHAIN_API_KEY")
+    if api_key:
+        return api_key
+    try:
+        secret = st.secrets["LANGCHAIN_API_KEY"]
+        return str(secret) if secret else None
+    except Exception:
+        return None
+
+
+def _get_langsmith_client() -> Client | None:
+    """Return a cached LangSmith ``Client`` when tracing is configured, else ``None``."""
+    if Client is None or traceable is None:
+        return None
+    api_key = _get_langsmith_api_key()
+    if not api_key:
+        return None
+    cached = _langsmith_clients.get(api_key)
+    if cached is not None:
+        return cached
+    os.environ.setdefault("LANGCHAIN_TRACING_V2", "true")
+    os.environ.setdefault("LANGCHAIN_ENDPOINT", "https://api.smith.langchain.com")
+    os.environ.setdefault("LANGCHAIN_PROJECT", "AttackGen")
+    try:
+        client = Client(api_key=api_key)
+    except Exception:
+        return None
+    _langsmith_clients.clear()
+    _langsmith_clients[api_key] = client
+    return client
 
 
 # ---------------------------------------------------------------------------
@@ -200,12 +232,13 @@ def call_llm(config: LLMConfig, messages: list[dict]) -> str:
     errors after LiteLLM has exhausted its retries — callers handle that with
     a try/except + st.error, the same pattern the old per-provider wrappers used.
     """
-    if _langsmith_client is not None and traceable is not None:
+    client = _get_langsmith_client()
+    if client is not None and traceable is not None:
         @traceable(
             run_type="llm",
             name=config.trace_name,
             tags=list(config.trace_tags),
-            client=_langsmith_client,
+            client=client,
         )
         def _traced(messages: list[dict], *, run_tree) -> str:
             content = _raw_call(config, messages)
@@ -224,12 +257,13 @@ def call_llm_stream(config: LLMConfig, messages: list[dict]) -> Iterator[str]:
     session_state at the start so the LangSmith feedback widget can pick it
     up even if the user clicks thumbs-up mid-stream.
     """
-    if _langsmith_client is not None and traceable is not None:
+    client = _get_langsmith_client()
+    if client is not None and traceable is not None:
         @traceable(
             run_type="llm",
             name=config.trace_name,
             tags=list(config.trace_tags),
-            client=_langsmith_client,
+            client=client,
         )
         def _traced(messages: list[dict], *, run_tree) -> Iterator[str]:
             _stash_run_id(run_tree.id)

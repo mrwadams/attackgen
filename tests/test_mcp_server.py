@@ -35,7 +35,7 @@ EVAL_ESCAPE = "Evaluation Environment Escape"
 
 @pytest.fixture
 def no_langsmith(monkeypatch):
-    monkeypatch.setattr(llm_module, "_langsmith_client", None)
+    monkeypatch.setattr(llm_module, "_get_langsmith_client", lambda: None)
 
 
 @pytest.fixture

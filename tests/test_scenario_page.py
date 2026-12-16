@@ -221,7 +221,7 @@ _OPEN_PLACEHOLDERS: list[_FakePlaceholder] = []
 @pytest.fixture
 def disable_langsmith_tracing(monkeypatch: pytest.MonkeyPatch) -> None:
     """Force call_llm_stream to hit `_raw_stream` directly so litellm sees the messages."""
-    monkeypatch.setattr(llm_module, "_langsmith_client", None)
+    monkeypatch.setattr(llm_module, "_get_langsmith_client", lambda: None)
 
 
 def _run_ready_page(**kwargs: Any) -> None:
@@ -2433,6 +2433,34 @@ def test_feedback_is_pinned_to_the_run_that_produced_the_result(
 
     assert _result(fake_session_state).run_id == "run-abc"
     assert _result(fake_session_state, "custom").run_id == "run-xyz"
+
+
+def test_untraced_generation_does_not_inherit_stale_run_id(
+    stub_streamlit,
+    fake_session_state,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An untraced run must clear the session's previous run_id rather than
+    pinning an earlier generation's LangSmith run onto the new Result."""
+    fake_session_state["run_id"] = "stale-run-from-earlier-page"
+    stub_streamlit["button_returns"] = True
+    fake_session_state["chosen_model_provider"] = "OpenAI API"
+    fake_session_state["llm_model_name"] = "gpt-5.5"
+    fake_session_state["llm_api_key"] = "k"
+
+    monkeypatch.setattr(
+        "core.scenario_page.call_llm_stream",
+        lambda _config, _messages: iter(["# Untraced scenario"]),
+    )
+    _run_ready_page(
+        page_id="custom",
+        build_messages=lambda _request: [{"role": "user", "content": "x"}],
+        download_name="AttackGen Custom Enterprise.md",
+        trace_name="Custom Scenario",
+        trace_tags=("custom_scenario",),
+    )
+
+    assert _result(fake_session_state, "custom").run_id is None
 
 
 def test_a_restored_page_without_a_result_says_scenarios_do_not_survive_a_reload(

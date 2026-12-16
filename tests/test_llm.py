@@ -192,7 +192,7 @@ def test_custom_provider_with_slash_in_model_name_regression() -> None:
 @pytest.fixture
 def disable_langsmith(monkeypatch: pytest.MonkeyPatch) -> None:
     """Force the LangSmith-bypass path so call_llm hits _raw_call directly."""
-    monkeypatch.setattr(llm_module, "_langsmith_client", None)
+    monkeypatch.setattr(llm_module, "_get_langsmith_client", lambda: None)
 
 
 def test_call_llm_returns_completion_content(
@@ -251,13 +251,16 @@ def test_langchain_key_in_dotenv_does_not_turn_on_tracing(tmp_path) -> None:
     env = {
         k: v
         for k, v in os.environ.items()
-        if k not in {"LANGCHAIN_API_KEY", "LITELLM_MODE"}
+        if k not in {"LANGCHAIN_API_KEY", "LANGCHAIN_TRACING_V2", "LITELLM_MODE"}
     }
     env["PYTHONPATH"] = str(Path(llm_module.__file__).parent.parent)
+    # Isolate HOME so a developer's ~/.streamlit/secrets.toml cannot bleed in.
+    env["HOME"] = str(tmp_path)
     probe = (
         "import json, os, core.llm; "
-        "print(json.dumps([core.llm._langsmith_client is None, "
-        "os.getenv('LANGCHAIN_API_KEY'), os.getenv('LITELLM_MODE')]))"
+        "print(json.dumps([core.llm._get_langsmith_client() is None, "
+        "os.getenv('LANGCHAIN_API_KEY'), os.getenv('LANGCHAIN_TRACING_V2'), "
+        "os.getenv('LITELLM_MODE')]))"
     )
 
     out = subprocess.run(
@@ -269,7 +272,48 @@ def test_langchain_key_in_dotenv_does_not_turn_on_tracing(tmp_path) -> None:
         check=True,
     ).stdout.strip().splitlines()[-1]
 
-    tracing_off, key, mode = json.loads(out)
+    tracing_off, key, tracing_env, mode = json.loads(out)
     assert tracing_off
     assert key is None
+    assert tracing_env is None
     assert mode == "PRODUCTION"
+
+
+def test_langsmith_client_resolves_lazily_from_streamlit_secrets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression guard: when LANGCHAIN_API_KEY is only in .streamlit/secrets.toml
+    (not os.environ at import time), _get_langsmith_client resolves it lazily
+    from st.secrets and caches the resulting Client."""
+    created_keys: list[str] = []
+
+    class _FakeClient:
+        def __init__(self, *, api_key: str) -> None:
+            created_keys.append(api_key)
+            self.api_key = api_key
+
+    monkeypatch.delenv("LANGCHAIN_API_KEY", raising=False)
+    monkeypatch.delenv("LANGCHAIN_TRACING_V2", raising=False)
+    monkeypatch.setattr(llm_module, "_langsmith_clients", {})
+    monkeypatch.setattr(llm_module, "Client", _FakeClient)
+    monkeypatch.setattr(llm_module.st, "secrets", {"LANGCHAIN_API_KEY": "ls-secret-key"})
+
+    first = llm_module._get_langsmith_client()
+    second = llm_module._get_langsmith_client()
+
+    assert first is not None
+    assert first is second
+    assert created_keys == ["ls-secret-key"]
+    assert os.getenv("LANGCHAIN_TRACING_V2") == "true"
+
+
+def test_langsmith_client_returns_none_without_enabling_tracing_when_unconfigured(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("LANGCHAIN_API_KEY", raising=False)
+    monkeypatch.delenv("LANGCHAIN_TRACING_V2", raising=False)
+    monkeypatch.setattr(llm_module, "_langsmith_clients", {})
+    monkeypatch.setattr(llm_module.st, "secrets", {})
+
+    assert llm_module._get_langsmith_client() is None
+    assert os.getenv("LANGCHAIN_TRACING_V2") is None

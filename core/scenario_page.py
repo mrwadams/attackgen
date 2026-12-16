@@ -659,6 +659,10 @@ def _generate_and_render(
             set_phase(status, "Generating base scenario")
             st.write("Generating scenario...")
 
+            # Clear any run_id left over from a previous generation so an
+            # untraced run can never inherit an earlier run's LangSmith ID.
+            st.session_state.pop("run_id", None)
+
             def _tee(chunks):
                 for chunk in chunks:
                     raw_chunks.append(chunk)
