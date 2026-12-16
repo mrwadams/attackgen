@@ -185,6 +185,99 @@ def test_each_target_keeps_its_own_conversation(monkeypatch):
     assert "Scenario turn." in _chat_text(at)
 
 
+def test_stream_error_surfaces_in_ui_without_polluting_history_or_apply(monkeypatch):
+    sent_chat: list[list[dict[str, str]]] = []
+    sent_apply: list[list[dict[str, str]]] = []
+    turn = 0
+
+    def _stream(_config, messages):
+        nonlocal turn
+        turn += 1
+        sent_chat.append(messages)
+        if turn == 2:
+            raise RuntimeError("upstream 503")
+        yield f"Reply {turn}."
+
+    def _call_llm(_config, messages):
+        sent_apply.append(messages)
+        return "# Revised scenario"
+
+    monkeypatch.setattr("core.assistant.call_llm_stream", _stream)
+    monkeypatch.setattr("core.assistant.call_llm", _call_llm)
+
+    at = _page(monkeypatch)
+    at.chat_input[0].set_value("First request.").run()
+    assert not at.exception
+    assert not at.error
+
+    at.chat_input[0].set_value("Failed request.").run()
+    assert not at.exception
+    assert any("upstream 503" in e.value for e in at.error)
+
+    # Next turn must send clean multi-turn history without the error or failed prompt.
+    at.chat_input[0].set_value("Third request.").run()
+    assert not at.exception
+    assert not at.error
+    assert sent_chat[2][1:] == [
+        {"role": "user", "content": "First request."},
+        {"role": "assistant", "content": "Reply 1."},
+        {"role": "user", "content": "Third request."},
+    ]
+    third_payload = "\n".join(m["content"] for m in sent_chat[2])
+    assert "upstream 503" not in third_payload
+    assert "Failed request." not in third_payload
+
+    # Apply must also never see the error text or the failed turn.
+    next(b for b in at.button if b.label == "Apply changes to downloads").click().run()
+    assert not at.exception
+    apply_payload = "\n".join(m["content"] for m in sent_apply[0])
+    assert "First request." in apply_payload
+    assert "Third request." in apply_payload
+    assert "upstream 503" not in apply_payload
+    assert "Failed request." not in apply_payload
+
+
+def test_failed_first_turn_leaves_apply_disabled(monkeypatch):
+    def _stream(_config, _messages):
+        raise RuntimeError("rate limited")
+        yield  # pragma: no cover - generator marker
+
+    monkeypatch.setattr("core.assistant.call_llm_stream", _stream)
+
+    at = _page(monkeypatch)
+    at.chat_input[0].set_value("First attempt.").run()
+
+    assert not at.exception
+    assert any("rate limited" in e.value for e in at.error)
+    apply_button = next(b for b in at.button if b.label == "Apply changes to downloads")
+    assert apply_button.disabled
+
+
+def test_both_target_apply_passes_revised_scenario_into_defense_call(monkeypatch):
+    apply_prompts: list[str] = []
+
+    monkeypatch.setattr("core.assistant.call_llm_stream", lambda _c, _m: iter(["Done."]))
+
+    def _call_llm(_config, messages):
+        content = messages[1]["content"]
+        apply_prompts.append(content)
+        if len(apply_prompts) == 1:
+            return "# Revised scenario targeting DC-FIN-02"
+        return "## Revised narrative monitoring DC-FIN-02"
+
+    monkeypatch.setattr("core.assistant.call_llm", _call_llm)
+
+    at = _page(monkeypatch)
+    _pick(at, "Scenario + Detection & Response")
+    at.chat_input[0].set_value("Target DC-FIN-02.").run()
+    next(b for b in at.button if b.label == "Apply changes to downloads").click().run()
+
+    assert not at.exception
+    assert len(apply_prompts) == 2
+    assert "DC-FIN-02" in apply_prompts[1]
+    assert _SCENARIO not in apply_prompts[1]
+
+
 _TARGET_NAMES = {"scenario", "defense", "both"}
 
 

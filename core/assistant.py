@@ -15,7 +15,7 @@ Result, so it always discusses the scenario the page itself shows.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
@@ -31,10 +31,15 @@ from core.schemas import LLMConfig
 from core.summary import summary_line
 
 CLEANED_REPLY_KEY = "_last_assistant_cleaned"
+STREAM_ERROR_KEY = "_last_assistant_error"
 
 # Session-state key of the Assistant's conversations. Owned by
 # :class:`Conversation`; nothing else reads or writes it.
 CONVERSATIONS_KEY = "assistant_conversations"
+
+# Rolling context window bounds for prior chat turns sent to the model.
+MAX_HISTORY_MESSAGES = 20
+MAX_HISTORY_CHARS = 24_000
 
 
 SCENARIO_SYSTEM_PROMPT = (
@@ -252,9 +257,16 @@ class Conversation:
         """Every turn so far, starting with the greeting."""
         return list(self._messages)
 
-    def chat_history(self) -> str:
-        """The turns so far, formatted as the chat history sent to the model."""
-        return "\n".join(f"{m['role']}: {m['content']}" for m in self._messages)
+    def chat_history(
+        self,
+        *,
+        max_messages: int = MAX_HISTORY_MESSAGES,
+        max_chars: int = MAX_HISTORY_CHARS,
+    ) -> str:
+        """The turns so far, trimmed and formatted as a transcript for Apply."""
+        return format_chat_history(
+            self._messages, max_messages=max_messages, max_chars=max_chars
+        )
 
     def append(self, role: str, content: str) -> None:
         """Add one turn to this conversation."""
@@ -265,54 +277,158 @@ class Conversation:
         self._messages[:] = self._seed()
 
 
+def trim_chat_history(
+    messages: Sequence[dict[str, str]],
+    *,
+    max_messages: int = MAX_HISTORY_MESSAGES,
+    max_chars: int = MAX_HISTORY_CHARS,
+) -> list[dict[str, str]]:
+    """Normalize and trim prior chat turns to fit the rolling history budget.
+
+    - Keeps only non-empty ``user`` and ``assistant`` turns.
+    - Merges consecutive same-role messages (such as an assistant reply
+      followed by an Apply summary note) so provider role-alternation rules
+      hold.
+    - Trims oldest turns beyond ``max_messages`` or ``max_chars``.
+    - Strips leading ``assistant`` messages (such as the UI greeting or an
+      orphaned reply after trimming) so the history always starts on a ``user``
+      boundary.
+    """
+    if max_messages <= 0 or max_chars <= 0:
+        return []
+
+    normalized: list[dict[str, str]] = []
+    for message in messages:
+        role = message.get("role")
+        content = (message.get("content") or "").strip()
+        if role not in ("user", "assistant") or not content:
+            continue
+        if normalized and normalized[-1]["role"] == role:
+            normalized[-1] = {
+                "role": role,
+                "content": f"{normalized[-1]['content']}\n\n{content}",
+            }
+        else:
+            normalized.append({"role": role, "content": content})
+
+    while normalized and normalized[0]["role"] != "user":
+        normalized.pop(0)
+
+    kept: list[dict[str, str]] = []
+    total_chars = 0
+    for message in reversed(normalized):
+        if len(kept) >= max_messages:
+            break
+        msg_len = len(message["content"])
+        if total_chars + msg_len > max_chars:
+            break
+        kept.append(message)
+        total_chars += msg_len
+
+    kept.reverse()
+    while kept and kept[0]["role"] != "user":
+        kept.pop(0)
+    return kept
+
+
+def format_chat_history(
+    messages: Sequence[dict[str, str]],
+    *,
+    max_messages: int = MAX_HISTORY_MESSAGES,
+    max_chars: int = MAX_HISTORY_CHARS,
+) -> str:
+    """Format trimmed conversation turns as a plain-text transcript for Apply."""
+    trimmed = trim_chat_history(
+        messages, max_messages=max_messages, max_chars=max_chars
+    )
+    return "\n".join(f"{m['role']}: {m['content']}" for m in trimmed)
+
+
+def _build_assistant_system_prompt(
+    *,
+    target: Target,
+    scenario_text: str,
+    defense_narrative: str | None,
+) -> str:
+    """Combine the target's system instructions with the current artifact context."""
+    if target is Target.BOTH:
+        return (
+            f"{target.system_prompt}\n\n"
+            f"Here is the incident response scenario:\n\n{scenario_text}\n\n"
+            f"Here is the accompanying Detection & Response narrative:\n\n{defense_narrative}\n\n"
+            "The user wants to refine both together. When a requested change affects both, "
+            "apply it consistently across them and show the update to each."
+        )
+    if target is Target.DEFENSE:
+        return (
+            f"{target.system_prompt}\n\n"
+            f"Here is the scenario, for reference:\n\n{scenario_text}\n\n"
+            "Here is the current Detection & Response narrative the user wants to refine:"
+            f"\n\n{defense_narrative}"
+        )
+    return (
+        f"{target.system_prompt}\n\n"
+        f"Here is the scenario that the user previously generated:\n\n{scenario_text}"
+    )
+
+
 def build_assistant_messages(
     *,
     target: Target,
     scenario_text: str,
     defense_narrative: str | None,
-    chat_history: str,
+    chat_history: Sequence[dict[str, str]],
     user_input: str,
+    max_history_messages: int = MAX_HISTORY_MESSAGES,
+    max_history_chars: int = MAX_HISTORY_CHARS,
 ) -> list[dict[str, str]]:
-    """Assemble the system + user messages for one Assistant turn."""
-    if target is Target.BOTH:
-        context = (
-            f"Here is the incident response scenario:\n\n{scenario_text}\n\n"
-            f"Here is the accompanying Detection & Response narrative:\n\n{defense_narrative}\n\n"
-            f"The user wants to refine both together. When a requested change affects both, "
-            f"apply it consistently across them and show the update to each.\n\n"
-            f"Chat history:\n{chat_history}\n\nUser: {user_input}"
-        )
-    elif target is Target.DEFENSE:
-        context = (
-            f"Here is the scenario, for reference:\n\n{scenario_text}\n\n"
-            f"Here is the current Detection & Response narrative the user wants to refine:"
-            f"\n\n{defense_narrative}\n\n"
-            f"Chat history:\n{chat_history}\n\nUser: {user_input}"
-        )
+    """Assemble native multi-turn messages for one Assistant turn.
+
+    The target's instructions and current artifact text live in the ``system``
+    message; prior turns are emitted as native ``user``/``assistant`` message
+    dicts trimmed to the rolling history budget, followed by ``user_input``.
+    """
+    system_content = _build_assistant_system_prompt(
+        target=target,
+        scenario_text=scenario_text,
+        defense_narrative=defense_narrative,
+    )
+    history_turns = trim_chat_history(
+        chat_history,
+        max_messages=max_history_messages,
+        max_chars=max_history_chars,
+    )
+    messages: list[dict[str, str]] = [{"role": "system", "content": system_content}]
+    messages.extend(history_turns)
+    if messages[-1]["role"] == "user":
+        messages[-1] = {
+            "role": "user",
+            "content": f"{messages[-1]['content']}\n\n{user_input}",
+        }
     else:
-        context = (
-            f"Here is the scenario that the user previously generated:\n\n{scenario_text}\n\n"
-            f"Chat history:\n{chat_history}\n\nUser: {user_input}"
-        )
-    return [
-        {"role": "system", "content": target.system_prompt},
-        {"role": "user", "content": context},
-    ]
+        messages.append({"role": "user", "content": user_input})
+    return messages
 
 
 def stream_assistant_reply(
     *,
     target: Target,
     scenario: AssistantScenario,
-    chat_history: str,
+    chat_history: Sequence[dict[str, str]],
     user_input: str,
 ) -> Iterator[str]:
     """Stream one Assistant reply, stashing the cleaned text for the history.
 
-    The cleaned (thinking-stripped) reply lands in
-    ``st.session_state[CLEANED_REPLY_KEY]`` so the caller can append exactly
-    what the user saw to the conversation, rather than the raw stream.
+    On success, the cleaned (thinking-stripped) reply lands in
+    ``st.session_state[CLEANED_REPLY_KEY]`` so the caller can commit exactly
+    what the user saw to the conversation. On failure, ``CLEANED_REPLY_KEY`` is
+    left unset and the error message is recorded in
+    ``st.session_state[STREAM_ERROR_KEY]`` so failed turns never pollute
+    conversation history.
     """
+    st.session_state.pop(CLEANED_REPLY_KEY, None)
+    st.session_state.pop(STREAM_ERROR_KEY, None)
+
     messages = build_assistant_messages(
         target=target,
         scenario_text=scenario.text,
@@ -333,27 +449,29 @@ def stream_assistant_reply(
 
     try:
         yield from stream_filter_thinking(_tee(call_llm_stream(config, messages)))
-    except Exception as e:  # noqa: BLE001 - surfaced to the user in the chat
-        message = f"An error occurred while calling the model: {e}"
-        yield f"\n\n{message}"
-        st.session_state[CLEANED_REPLY_KEY] = message
+    except Exception as e:  # noqa: BLE001 - surfaced to the user via STREAM_ERROR_KEY
+        st.session_state.pop(CLEANED_REPLY_KEY, None)
+        st.session_state[STREAM_ERROR_KEY] = (
+            f"An error occurred while calling the model: {e}"
+        )
         return
 
     thinking, cleaned = clean_model_response("".join(raw_chunks))
     if thinking:
         with st.expander("View Model's Reasoning"):
             st.markdown(thinking)
-    st.session_state[CLEANED_REPLY_KEY] = cleaned
+    if cleaned.strip():
+        st.session_state[CLEANED_REPLY_KEY] = cleaned
 
 
 # --- Apply: rewriting the downloadable artifact from the chat ---------------
 #
 # The chat stream refines a conversation; "apply" is a separate, dedicated
-# model call that takes the whole of that mode's history and returns the
-# complete revised artifact as raw Markdown, which is then written back to the
-# page state and downloads the scenario coordinator renders. `both` mode makes
-# two such calls — one per artifact — each given the other artifact's current
-# text so a change that affects both stays aligned across them.
+# model call that takes that mode's history and returns the complete revised
+# artifact as raw Markdown, which is then written back to the page state and
+# downloads the scenario coordinator renders. Combined mode runs two sequential
+# calls — revising the scenario first and passing that newly revised scenario
+# into the Detection & Response call so both artifacts stay aligned.
 
 APPLY_TRACE_NAME = "AttackGen Assistant — Apply"
 APPLY_TRACE_TAGS = ("assistant", "assistant_apply")
@@ -381,22 +499,30 @@ class AppliedArtifact:
     text: str
 
 
-def build_apply_messages(
+def build_apply_call(
     *,
+    artifact: Artifact,
     target: Target,
     scenario_text: str,
     defense_narrative: str | None,
-    chat_history: str,
-) -> list[ApplyCall]:
-    """Build the dedicated apply call(s) for one Assistant mode.
+    chat_history: str | Sequence[dict[str, str]],
+) -> ApplyCall:
+    """Build the dedicated apply call for one artifact.
 
-    The single-artifact targets need one call; ``Target.BOTH`` needs two, one per
-    artifact, each also given the *other* artifact's current text so the pair
-    can be kept consistent without either call revising both at once.
+    When ``target`` is ``Target.BOTH``:
+    - the ``Artifact.SCENARIO`` call receives the current Detection & Response
+      narrative for reference (when present);
+    - the ``Artifact.DEFENSE`` call receives ``scenario_text`` — which
+      :func:`run_apply` supplies from the newly revised scenario returned by
+      Call 1 — so the Detection & Response narrative stays aligned with it.
     """
-    calls: list[ApplyCall] = []
+    transcript = (
+        chat_history
+        if isinstance(chat_history, str)
+        else format_chat_history(chat_history)
+    )
 
-    if Artifact.SCENARIO in target.artifacts:
+    if artifact is Artifact.SCENARIO:
         reference = (
             "\n\nFor reference, here is the current Detection & Response "
             f"narrative (do not include or revise it in your reply):\n\n{defense_narrative}"
@@ -405,43 +531,74 @@ def build_apply_messages(
         )
         user_content = (
             f"Here is the current incident response scenario:\n\n{scenario_text}\n\n"
-            f"Here is the chat history of requested refinements:\n{chat_history}"
+            f"Here is the chat history of requested refinements:\n{transcript}"
             f"{reference}\n\n"
             "Return the complete revised scenario as raw Markdown, and nothing else."
         )
-        calls.append(
-            ApplyCall(
-                artifact=Artifact.SCENARIO,
-                messages=[
-                    {"role": "system", "content": APPLY_SYSTEM_PROMPT},
-                    {"role": "user", "content": user_content},
-                ],
-            )
+        return ApplyCall(
+            artifact=Artifact.SCENARIO,
+            messages=[
+                {"role": "system", "content": APPLY_SYSTEM_PROMPT},
+                {"role": "user", "content": user_content},
+            ],
         )
 
-    if Artifact.DEFENSE in target.artifacts:
+    if artifact is Artifact.DEFENSE:
         reference = (
-            "\n\nFor reference, here is the current incident response scenario "
-            f"(do not include or revise it in your reply):\n\n{scenario_text}"
+            "\n\nFor reference, here is the revised incident response scenario "
+            "(do not include or revise it in your reply; keep the Detection & Response "
+            f"narrative aligned with it):\n\n{scenario_text}"
             if target is Target.BOTH
             else ""
         )
         user_content = (
             f"Here is the current Detection & Response narrative:\n\n{defense_narrative}\n\n"
-            f"Here is the chat history of requested refinements:\n{chat_history}"
+            f"Here is the chat history of requested refinements:\n{transcript}"
             f"{reference}\n\n"
             "Return the complete revised narrative as raw Markdown, and nothing else."
         )
-        calls.append(
-            ApplyCall(
-                artifact=Artifact.DEFENSE,
-                messages=[
-                    {"role": "system", "content": APPLY_SYSTEM_PROMPT},
-                    {"role": "user", "content": user_content},
-                ],
-            )
+        return ApplyCall(
+            artifact=Artifact.DEFENSE,
+            messages=[
+                {"role": "system", "content": APPLY_SYSTEM_PROMPT},
+                {"role": "user", "content": user_content},
+            ],
         )
 
+    raise ValueError(f"unknown artifact: {artifact!r}")
+
+
+def build_apply_messages(
+    *,
+    target: Target,
+    scenario_text: str,
+    defense_narrative: str | None,
+    chat_history: str | Sequence[dict[str, str]],
+    revised_scenario_text: str | None = None,
+) -> list[ApplyCall]:
+    """Build the dedicated apply call(s) for one Assistant mode.
+
+    The single-artifact targets need one call; ``Target.BOTH`` needs two, one per
+    artifact. When ``revised_scenario_text`` is provided, the Detection &
+    Response call references that revised scenario instead of the original
+    ``scenario_text``.
+    """
+    calls: list[ApplyCall] = []
+    for artifact in target.artifacts:
+        effective_scenario = (
+            revised_scenario_text
+            if artifact is Artifact.DEFENSE and revised_scenario_text is not None
+            else scenario_text
+        )
+        calls.append(
+            build_apply_call(
+                artifact=artifact,
+                target=target,
+                scenario_text=effective_scenario,
+                defense_narrative=defense_narrative,
+                chat_history=chat_history,
+            )
+        )
     return calls
 
 
@@ -479,31 +636,45 @@ def apply_write_back(
 
 
 def run_apply(
-    *, target: Target, scenario: AssistantScenario, chat_history: str
+    *,
+    target: Target,
+    scenario: AssistantScenario,
+    chat_history: str | Sequence[dict[str, str]],
 ) -> list[AppliedArtifact] | None:
     """Make the dedicated apply call(s) for ``target`` and guard each result.
+
+    For ``Target.BOTH``, calls run sequentially: Call 1 revises the scenario
+    first; if Call 1 returns empty, ``run_apply`` returns ``None`` without
+    running Call 2. Otherwise, Call 2 is built from Call 1's newly revised
+    scenario text so the Detection & Response narrative stays in sync with it.
 
     Returns ``None`` — refusing the whole apply rather than writing back a
     partial, out-of-alignment pair — if any call's return is empty or
     whitespace-only. Raises whatever the model call raises; the caller (the
     Assistant page) decides how to surface that.
     """
-    calls = build_apply_messages(
-        target=target,
-        scenario_text=scenario.text,
-        defense_narrative=scenario.defense_narrative,
-        chat_history=chat_history,
-    )
     config = LLMConfig.from_session_state(
         trace_name=APPLY_TRACE_NAME, trace_tags=APPLY_TRACE_TAGS
     )
     results: list[AppliedArtifact] = []
-    for call in calls:
+    current_scenario_text = scenario.text
+
+    for artifact in target.artifacts:
+        call = build_apply_call(
+            artifact=artifact,
+            target=target,
+            scenario_text=current_scenario_text,
+            defense_narrative=scenario.defense_narrative,
+            chat_history=chat_history,
+        )
         raw = call_llm(config, call.messages)
         guarded = guard_applied_artifact(raw)
         if guarded is None:
             return None
-        results.append(AppliedArtifact(artifact=call.artifact, text=guarded))
+        results.append(AppliedArtifact(artifact=artifact, text=guarded))
+        if artifact is Artifact.SCENARIO:
+            current_scenario_text = guarded
+
     return results
 
 

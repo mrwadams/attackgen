@@ -3,6 +3,7 @@ import streamlit as st
 from core.assistant import (
     CLEANED_REPLY_KEY,
     CLEAR_BUTTON_KEY,
+    STREAM_ERROR_KEY,
     Conversation,
     applied_caption,
     apply_summary_note,
@@ -65,8 +66,7 @@ if not setup.complete:
     render_setup_blockers(setup)
 
 if prompt := st.chat_input("Type your message here...", disabled=not setup.complete):
-    history = conversation.chat_history()
-    conversation.append("user", prompt)
+    history = conversation.messages
     with st.chat_message("user"):
         st.markdown(prompt)
 
@@ -79,8 +79,16 @@ if prompt := st.chat_input("Type your message here...", disabled=not setup.compl
                 user_input=prompt,
             )
         )
+        stream_error = st.session_state.pop(STREAM_ERROR_KEY, None)
+        cleaned_reply = st.session_state.pop(CLEANED_REPLY_KEY, None)
+        if stream_error:
+            st.error(stream_error)
+        elif not cleaned_reply:
+            st.error("The model returned an empty response. Please try again.")
 
-    conversation.append("assistant", st.session_state.pop(CLEANED_REPLY_KEY, ""))
+    if not stream_error and cleaned_reply:
+        conversation.append("user", prompt)
+        conversation.append("assistant", cleaned_reply)
 
 
 st.markdown("---")
