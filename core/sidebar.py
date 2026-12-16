@@ -11,6 +11,7 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlparse
 
 import streamlit as st
 from dotenv import load_dotenv
@@ -53,6 +54,12 @@ COMPANY_SIZES = [
     "Enterprise (1,001-10,000 employees)",
     "Large Enterprise (10,000+ employees)",
 ]
+
+
+def is_valid_api_base(url: str) -> bool:
+    """Return whether ``url`` is a syntactically valid ``http`` or ``https`` base URL."""
+    parsed = urlparse(url.strip())
+    return parsed.scheme in ("http", "https") and bool(parsed.netloc)
 
 
 @dataclass(frozen=True)
@@ -107,8 +114,13 @@ def get_setup_state(
         blockers.append("Select a model provider in the Setup sidebar.")
     elif provider_info.needs_api_key and not api_key:
         blockers.append(f"Enter your {provider_info.name} API key in the Setup sidebar.")
-    if provider_info and provider_info.needs_api_base and not api_base:
-        blockers.append("Enter a base URL in the Setup sidebar.")
+    if provider_info and provider_info.needs_api_base:
+        if not api_base:
+            blockers.append("Enter a base URL in the Setup sidebar.")
+        elif not is_valid_api_base(api_base):
+            blockers.append(
+                "Enter a valid http:// or https:// base URL in the Setup sidebar."
+            )
     if not model_name:
         blockers.append("Select or enter a model in the Setup sidebar.")
     if matrix not in MATRIX_NAMES:
@@ -176,11 +188,14 @@ def render_setup_sidebar() -> SetupState:
         st.session_state["_llm_api_key_provider"] = provider
 
         env_key = os.getenv(provider_info.env_var) if provider_info.env_var else None
-        existing_key = env_key or st.session_state.get(API_KEY_KEY) or ""
-        if provider_info.needs_api_key and env_key:
+        if env_key:
+            # Never populate a client text input with a server-side environment
+            # secret — even for providers where the key is optional (Custom),
+            # passing `value=env_key` sends the secret to the browser DOM.
             st.session_state[API_KEY_KEY] = env_key
             st.success("API key loaded from .env")
         else:
+            existing_key = st.session_state.get(API_KEY_KEY) or ""
             api_key_help = (
                 f"You can find your API key at [{provider_info.api_key_url}]"
                 f"({provider_info.api_key_url})."
@@ -289,7 +304,7 @@ def render_setup_sidebar() -> SetupState:
             placeholder="Select Company Size",
         )
 
-        # The allow-list in core.state intentionally excludes llm_api_key.
+        # The allow-list in core.state intentionally excludes llm_api_key and llm_api_base.
         sync_to_query_params()
 
         st.markdown("---")

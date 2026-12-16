@@ -2,9 +2,18 @@
 
 from __future__ import annotations
 
-import litellm
+from contextlib import nullcontext
 
-from core.sidebar import INDUSTRIES, get_setup_state
+import litellm
+import pytest
+import streamlit as st
+
+import core.sidebar as sidebar_module
+
+INDUSTRIES = sidebar_module.INDUSTRIES
+get_setup_state = sidebar_module.get_setup_state
+is_valid_api_base = sidebar_module.is_valid_api_base
+render_setup_sidebar = sidebar_module.render_setup_sidebar
 
 
 def test_persisted_selections_and_environment_credential_are_complete() -> None:
@@ -69,3 +78,80 @@ def test_industries_offer_wholesale_distribution_and_industrial_supply_separatel
     assert "Wholesale Distribution" in INDUSTRIES
     assert "Industrial Supply" in INDUSTRIES
     assert "Wholesale Distribution and Industrial Supply" not in INDUSTRIES
+
+
+@pytest.mark.parametrize(
+    "url, expected",
+    [
+        ("http://127.0.0.1:1234/v1", True),
+        ("https://api.example.com/v1", True),
+        ("http://localhost:11434/v1", True),
+        ("ftp://example.com/v1", False),
+        ("file:///etc/passwd", False),
+        ("javascript:alert(1)", False),
+        ("not-a-url", False),
+        ("https://", False),
+        ("", False),
+    ],
+)
+def test_is_valid_api_base(url: str, expected: bool) -> None:
+    assert is_valid_api_base(url) is expected
+
+
+def test_custom_provider_rejects_invalid_api_base_scheme() -> None:
+    setup = get_setup_state(
+        {
+            "chosen_model_provider": "Custom",
+            "llm_api_base": "file:///etc/passwd",
+            "llm_model_name": "llama3.1",
+            "matrix": "Enterprise",
+            "industry": "Technology / IT",
+            "company_size": "Small (1-50 employees)",
+        },
+        {},
+    )
+
+    assert setup.complete is False
+    assert setup.blockers == (
+        "Enter a valid http:// or https:// base URL in the Setup sidebar.",
+    )
+
+
+def test_render_setup_sidebar_never_exposes_custom_env_api_key_in_text_input(
+    fake_session_state, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression guard: CUSTOM_API_KEY from .env must not be passed as `value=` to
+    `st.text_input`, which would transmit the server secret to the browser DOM."""
+    fake_session_state["chosen_model_provider"] = "Custom"
+    monkeypatch.setenv("CUSTOM_API_KEY", "super-secret-custom-key")
+    monkeypatch.setattr(sidebar_module, "load_dotenv", lambda: None)
+    monkeypatch.setattr(sidebar_module, "restore_from_query_params", lambda: None)
+    monkeypatch.setattr(sidebar_module, "sync_to_query_params", lambda: None)
+    monkeypatch.setattr(st, "sidebar", nullcontext())
+    monkeypatch.setattr(st, "markdown", lambda *_a, **_k: None)
+
+    success_messages: list[str] = []
+    text_input_calls: list[dict] = []
+
+    monkeypatch.setattr(st, "success", success_messages.append)
+    monkeypatch.setattr(
+        st,
+        "selectbox",
+        lambda label, options, index=0, **_k: options[index] if index is not None else None,
+    )
+    monkeypatch.setattr(st, "radio", lambda _label, options, index=0, **_k: options[index])
+
+    def _fake_text_input(label, value="", **kwargs):
+        text_input_calls.append({"label": label, "value": value, **kwargs})
+        return value
+
+    monkeypatch.setattr(st, "text_input", _fake_text_input)
+
+    setup = render_setup_sidebar()
+
+    assert setup.api_key == "super-secret-custom-key"
+    assert fake_session_state["llm_api_key"] == "super-secret-custom-key"
+    assert "API key loaded from .env" in success_messages
+    assert all(
+        "super-secret-custom-key" not in str(call["value"]) for call in text_input_calls
+    )

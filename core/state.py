@@ -9,8 +9,11 @@ Every page calls the shared renderer in ``core.sidebar``, which restores the
 query parameters before drawing its widgets and syncs their resulting values
 afterwards. A deep link to any page therefore restores the same setup.
 
-API keys are intentionally excluded — the URL would expose them in browser
-history, server logs, and any link the user shares.
+API keys and custom base URLs are intentionally excluded — exposing API keys in
+the URL leaks credentials into browser history, server logs and shared links,
+while restoring a custom base URL from a URL query parameter would allow a
+crafted link to redirect requests (and any environment-loaded ``CUSTOM_API_KEY``)
+to an untrusted or internal endpoint.
 """
 
 from __future__ import annotations
@@ -19,7 +22,7 @@ import streamlit as st
 
 from core.matrices import MATRIX_NAMES
 from core.models import PROVIDERS
-from core.schemas import API_BASE_KEY, MODEL_KEY, PROVIDER_KEY
+from core.schemas import MODEL_KEY, PROVIDER_KEY
 
 # Mapping: session_state key → short query-param name.
 # These are *shadow* keys (not widget `key=` values). Streamlit clears
@@ -28,7 +31,6 @@ from core.schemas import API_BASE_KEY, MODEL_KEY, PROVIDER_KEY
 PERSISTED: dict[str, str] = {
     PROVIDER_KEY: "p",
     MODEL_KEY: "m",
-    API_BASE_KEY: "b",
     "matrix": "x",
     "industry": "i",
     "company_size": "s",
