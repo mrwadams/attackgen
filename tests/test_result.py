@@ -182,3 +182,22 @@ def test_a_new_result_starts_with_no_applies() -> None:
     current = results.get("threat_group")
     assert not current.applied
     assert results.revert("threat_group").text == "# Regenerated"
+
+
+def test_thinking_defaults_to_none_and_survives_enrichment_apply_and_revert() -> None:
+    assert _result().thinking is None
+
+    results = Results({})
+    results.persist(_result(thinking="Step 1: analyze kill chain."))
+    assert results.get("threat_group").thinking == "Step 1: analyze kill chain."
+
+    enriched = results.attach_narrative(
+        "threat_group", "## Walkthrough", generated_at=_GENERATED_AT
+    )
+    assert enriched.thinking == "Step 1: analyze kill chain."
+
+    applied = results.apply("threat_group", scenario="# Refined")
+    assert applied.thinking == "Step 1: analyze kill chain."
+
+    reverted = results.revert("threat_group")
+    assert reverted.thinking == "Step 1: analyze kill chain."

@@ -324,13 +324,14 @@ def resolve_threat_group_kill_chain(
 ) -> KillChain:
     """Resolve an Enterprise/ICS threat group to a sampled kill chain.
 
-    Resolve the group's techniques, derive name/ID/phase (each technique's first
-    tactic), dedupe for display, name and order the phases by the matrix's
-    tactics, then sample one technique per phase from the *non-deduplicated*
-    set. ``seed`` makes the sampling deterministic; ``None`` reproduces the UI's
-    per-call randomness. Returns a ``KillChain`` with empty technique lists when
-    the group has no associated techniques. Raises ``ValueError`` when a
-    technique's phase is not one of the matrix's tactics.
+    Resolve the group's techniques, expanding each across all of its
+    ``kill_chain_phases`` (skipping techniques with no phases), dedupe for
+    display, name and order the phases by the matrix's tactics, then sample one
+    technique per phase from the *non-deduplicated* set. ``seed`` makes the
+    sampling deterministic; ``None`` reproduces the UI's per-call randomness.
+    Returns a ``KillChain`` with empty technique lists when the group has no
+    associated techniques (or none carry kill-chain phases). Raises ``ValueError``
+    when any technique phase is not one of the matrix's tactics.
     """
     mitre = mitre_data_for_matrix(matrix)
     group = mitre.get_groups_by_alias(group_alias)
@@ -343,21 +344,34 @@ def resolve_threat_group_kill_chain(
 
     tactic_names = _tactic_names(mitre)
 
-    def phase_name(technique: dict) -> str:
-        phase = technique["kill_chain_phases"][0]["phase_name"]
-        if phase not in tactic_names:
-            raise ValueError(
-                f"Technique '{technique['name']}' has phase '{phase}', which is not "
-                f"a tactic of the {matrix} matrix."
-            )
-        return tactic_names[phase]
+    rows: list[dict[str, str]] = []
+    for item in techniques:
+        technique = item["object"]
+        phases = technique.get("kill_chain_phases") or []
+        if not phases:
+            continue
+        tech_name = technique["name"]
+        attack_id = mitre.get_attack_id(technique["id"])
+        for phase_entry in phases:
+            phase = phase_entry["phase_name"]
+            if phase not in tactic_names:
+                raise ValueError(
+                    f"Technique '{tech_name}' has phase '{phase}', which is not "
+                    f"a tactic of the {matrix} matrix."
+                )
+            rows.append({
+                "Technique Name": tech_name,
+                "ATT&CK ID": attack_id,
+                "Phase Name": tactic_names[phase],
+            })
 
-    techniques_df = pd.DataFrame(techniques)
-    techniques_df_llm = techniques_df.copy()
-    techniques_df["Technique Name"] = techniques_df_llm["Technique Name"] = techniques_df["object"].apply(lambda x: x["name"])
-    techniques_df["ATT&CK ID"] = techniques_df_llm["ATT&CK ID"] = techniques_df["object"].apply(lambda x: mitre.get_attack_id(x["id"]))
-    techniques_df["Phase Name"] = techniques_df_llm["Phase Name"] = techniques_df["object"].apply(phase_name)
-    techniques_df = techniques_df.drop_duplicates(["Phase Name", "Technique Name", "ATT&CK ID"])
+    if not rows:
+        return KillChain(matrix, group_alias, [], "", [])
+
+    techniques_df_llm = pd.DataFrame(rows)
+    techniques_df = techniques_df_llm.drop_duplicates(
+        ["Phase Name", "Technique Name", "ATT&CK ID"]
+    ).copy()
 
     phase_dtype = pd.CategoricalDtype(categories=list(tactic_names.values()), ordered=True)
     techniques_df["Phase Name"] = techniques_df["Phase Name"].astype(phase_dtype)

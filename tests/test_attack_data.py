@@ -144,6 +144,113 @@ class TestResolveThreatGroup:
         with pytest.raises(ValueError, match=r"Web Protocols.*command-and-control"):
             ad.resolve_threat_group_kill_chain("Enterprise", "TESTGROUP", seed=0)
 
+    def test_multi_tactic_technique_expands_across_all_phases(self, monkeypatch):
+        class MultiTacticMitreData(FakeMitreData):
+            _TACTICS = [
+                ("initial-access", "Initial Access"),
+                ("persistence", "Persistence"),
+                ("defense-evasion", "Defense Evasion"),
+            ]
+
+            def get_techniques_used_by_group(self, stix_id):
+                return [
+                    {
+                        "object": {
+                            "id": "attack-pattern--valid-accounts",
+                            "name": "Valid Accounts",
+                            "kill_chain_phases": [
+                                {"phase_name": "initial-access"},
+                                {"phase_name": "persistence"},
+                                {"phase_name": "defense-evasion"},
+                            ],
+                        }
+                    }
+                ]
+
+            def get_attack_id(self, stix_id):
+                return "T1078"
+
+        monkeypatch.setattr(ad, "mitre_data_for_matrix", lambda matrix: MultiTacticMitreData())
+        kc = ad.resolve_threat_group_kill_chain("Enterprise", "TESTGROUP", seed=0)
+
+        expected = [
+            {"Technique Name": "Valid Accounts", "ATT&CK ID": "T1078", "Phase Name": "Initial Access"},
+            {"Technique Name": "Valid Accounts", "ATT&CK ID": "T1078", "Phase Name": "Persistence"},
+            {"Technique Name": "Valid Accounts", "ATT&CK ID": "T1078", "Phase Name": "Defense Evasion"},
+        ]
+        assert kc.all_techniques == expected
+        assert kc.techniques == expected
+
+    def test_later_invalid_phase_raises(self, monkeypatch):
+        class BadLaterPhaseData(FakeMitreData):
+            def get_techniques_used_by_group(self, stix_id):
+                return [
+                    {
+                        "object": {
+                            "id": "attack-pattern--1",
+                            "name": "Valid Accounts",
+                            "kill_chain_phases": [
+                                {"phase_name": "initial-access"},
+                                {"phase_name": "nonexistent-tactic"},
+                            ],
+                        }
+                    }
+                ]
+
+        monkeypatch.setattr(ad, "mitre_data_for_matrix", lambda matrix: BadLaterPhaseData())
+        with pytest.raises(ValueError, match=r"Valid Accounts.*nonexistent-tactic"):
+            ad.resolve_threat_group_kill_chain("Enterprise", "TESTGROUP", seed=0)
+
+    def test_empty_kill_chain_phases_skipped_gracefully(self, monkeypatch):
+        class EmptyPhaseMitreData(FakeMitreData):
+            def get_techniques_used_by_group(self, stix_id):
+                return [
+                    {
+                        "object": {
+                            "id": "attack-pattern--empty",
+                            "name": "Phaseless Technique",
+                            "kill_chain_phases": [],
+                        }
+                    },
+                    {
+                        "object": {
+                            "id": "attack-pattern--missing",
+                            "name": "Missing Phases Technique",
+                        }
+                    },
+                    {
+                        "object": {
+                            "id": "attack-pattern--3",
+                            "name": "Web Protocols",
+                            "kill_chain_phases": [{"phase_name": "command-and-control"}],
+                        }
+                    },
+                ]
+
+        monkeypatch.setattr(ad, "mitre_data_for_matrix", lambda matrix: EmptyPhaseMitreData())
+        kc = ad.resolve_threat_group_kill_chain("Enterprise", "TESTGROUP", seed=0)
+        assert kc.all_techniques == [
+            {"Technique Name": "Web Protocols", "ATT&CK ID": "T1071.001", "Phase Name": "Command and Control"}
+        ]
+        assert kc.techniques == kc.all_techniques
+
+    def test_all_techniques_without_phases_returns_empty_kill_chain(self, monkeypatch):
+        class OnlyEmptyPhaseData(FakeMitreData):
+            def get_techniques_used_by_group(self, stix_id):
+                return [
+                    {
+                        "object": {
+                            "id": "attack-pattern--empty",
+                            "name": "Phaseless Technique",
+                            "kill_chain_phases": [],
+                        }
+                    }
+                ]
+
+        monkeypatch.setattr(ad, "mitre_data_for_matrix", lambda matrix: OnlyEmptyPhaseData())
+        kc = ad.resolve_threat_group_kill_chain("Enterprise", "TESTGROUP", seed=0)
+        assert kc.techniques == [] and kc.all_techniques == [] and kc.kill_chain_string == ""
+
     def test_kill_chain_string_format(self, fake_enterprise):
         kc = ad.resolve_threat_group_kill_chain("Enterprise", "TESTGROUP", seed=0)
         first = kc.kill_chain_string.splitlines()[0]

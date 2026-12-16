@@ -248,6 +248,43 @@ class TestBuildLayer:
         )
         assert len(layer["techniques"]) == 1
 
+    def test_duplicate_id_upgrades_tacticless_entry_in_place(self):
+        layer = build_layer(
+            name="Test",
+            matrix="Enterprise",
+            techniques=[
+                ("T1059", None),
+                ("T1078", "initial-access"),
+                ("T1059", "execution"),
+            ],
+        )
+        assert [t["techniqueID"] for t in layer["techniques"]] == ["T1059", "T1078"]
+        assert layer["techniques"][0]["tactic"] == "execution"
+
+    def test_duplicate_id_keeps_first_tactic(self):
+        layer = build_layer(
+            name="Test",
+            matrix="Enterprise",
+            techniques=[("T1059", "execution"), ("T1059", "persistence")],
+        )
+        assert len(layer["techniques"]) == 1
+        assert layer["techniques"][0]["tactic"] == "execution"
+
+    def test_duplicate_subtechnique_upgrades_parent_expansion_tactic(self):
+        layer = build_layer(
+            name="Test",
+            matrix="Enterprise",
+            techniques=[("T1059.001", None), ("T1059.001", "execution")],
+        )
+        assert [t["techniqueID"] for t in layer["techniques"]] == ["T1059.001", "T1059"]
+        by_id = {t["techniqueID"]: t for t in layer["techniques"]}
+        assert by_id["T1059.001"]["tactic"] == "execution"
+        assert by_id["T1059"] == {
+            "techniqueID": "T1059",
+            "showSubtechniques": True,
+            "tactic": "execution",
+        }
+
     def test_empty_or_missing_ids_skipped(self):
         layer = build_layer(
             name="Test",

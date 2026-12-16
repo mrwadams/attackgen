@@ -114,18 +114,25 @@ def build_layer(
     if domain != "atlas-atlas":
         versions = {"attack": ATTACK_VERSION, **versions}
 
-    layer_techniques = []
-    seen: set[str] = set()
-    scored: set[str] = set()
+    layer_techniques: list[dict[str, object]] = []
+    entries_by_id: dict[str, dict[str, object]] = {}
     # Parents of any scored sub-technique, so we can expand them below —
     # Navigator collapses sub-techniques by default, hiding a scored one until
     # its parent is expanded. Maps parent ID -> the child's tactic.
     parents_to_expand: dict[str, str | None] = {}
     for technique_id, tactic in techniques:
-        if not technique_id or technique_id in seen:
+        if not technique_id:
             continue
-        seen.add(technique_id)
-        scored.add(technique_id)
+        # Remove only the numeric sub-technique suffix: T1059.001 -> T1059,
+        # AML.T0043.001 -> AML.T0043. The ATLAS namespace dot is not a suffix.
+        parent_id = technique_id[:-4] if re.search(r"\.[0-9]{3}$", technique_id) else None
+        existing = entries_by_id.get(technique_id)
+        if existing is not None:
+            if tactic and "tactic" not in existing:
+                existing["tactic"] = tactic
+                if parent_id and not parents_to_expand.get(parent_id):
+                    parents_to_expand[parent_id] = tactic
+            continue
         entry: dict[str, object] = {
             "techniqueID": technique_id,
             "score": 1,
@@ -134,21 +141,20 @@ def build_layer(
         }
         if tactic:
             entry["tactic"] = tactic
-        # Remove only the numeric sub-technique suffix: T1059.001 -> T1059,
-        # AML.T0043.001 -> AML.T0043. The ATLAS namespace dot is not a suffix.
-        if re.search(r"\.[0-9]{3}$", technique_id):
-            parent_id = technique_id[:-4]
-            parents_to_expand.setdefault(parent_id, tactic)
+        entries_by_id[technique_id] = entry
+        if parent_id:
+            if parent_id not in parents_to_expand or (
+                tactic and not parents_to_expand[parent_id]
+            ):
+                parents_to_expand[parent_id] = tactic
         layer_techniques.append(entry)
 
     # Expand each parent so its scored sub-technique is visible. If the parent
     # is itself scored, flag its existing entry; otherwise add a bare
     # expand-only entry (no highlight), mirroring MITRE's own ATLAS layers.
     for parent_id, tactic in parents_to_expand.items():
-        if parent_id in scored:
-            for entry in layer_techniques:
-                if entry["techniqueID"] == parent_id:
-                    entry["showSubtechniques"] = True
+        if parent_id in entries_by_id:
+            entries_by_id[parent_id]["showSubtechniques"] = True
             continue
         parent_entry: dict[str, object] = {
             "techniqueID": parent_id,
