@@ -506,6 +506,14 @@ def run_scenario_page(
             "retried, and Retry base scenario stays available below."
         )
 
+    # Retrying the narrative also runs on the model selected now, so Setup must
+    # be complete even though the page's own selections don't apply.
+    if retry_narrative and setup.blockers:
+        st.warning(
+            "Retry needs the Setup requirements above to be met. Nothing was "
+            "retried, and Retry purple-team narrative stays available below."
+        )
+
     # Reserve the notice's position now; it's written at the end of the run,
     # once we know whether this run's phases produced everything they should.
     notice_slot = st.empty()
@@ -573,7 +581,7 @@ def run_scenario_page(
             if persisted is not None
             else freeze(current_request)
         )
-    elif retry_narrative:
+    elif retry_narrative and not setup.blockers:
         rendered = _retry_narrative(keys=keys, trace_name=trace_name)
 
     # Re-render the persisted scenario on a plain rerun — after a download
