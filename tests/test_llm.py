@@ -294,7 +294,7 @@ def test_langsmith_client_resolves_lazily_from_streamlit_secrets(
 
     monkeypatch.delenv("LANGCHAIN_API_KEY", raising=False)
     monkeypatch.delenv("LANGCHAIN_TRACING_V2", raising=False)
-    monkeypatch.setattr(llm_module, "_langsmith_client_cache", None)
+    monkeypatch.setattr(llm_module, "_langsmith_clients", {})
     monkeypatch.setattr(llm_module, "Client", _FakeClient)
     monkeypatch.setattr(llm_module.st, "secrets", {"LANGCHAIN_API_KEY": "ls-secret-key"})
 
@@ -312,7 +312,7 @@ def test_langsmith_client_returns_none_without_enabling_tracing_when_unconfigure
 ) -> None:
     monkeypatch.delenv("LANGCHAIN_API_KEY", raising=False)
     monkeypatch.delenv("LANGCHAIN_TRACING_V2", raising=False)
-    monkeypatch.setattr(llm_module, "_langsmith_client_cache", None)
+    monkeypatch.setattr(llm_module, "_langsmith_clients", {})
     monkeypatch.setattr(llm_module.st, "secrets", {})
 
     assert llm_module._get_langsmith_client() is None

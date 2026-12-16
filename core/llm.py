@@ -66,7 +66,7 @@ except Exception:
     Client = None  # type: ignore[assignment]
     traceable = None  # type: ignore[assignment]
 
-_langsmith_client_cache: tuple[str, Client] | None = None
+_langsmith_clients: dict[str, Client] = {}
 
 
 def _get_langsmith_api_key() -> str | None:
@@ -90,14 +90,14 @@ def _get_langsmith_api_key() -> str | None:
 
 def _get_langsmith_client() -> Client | None:
     """Return a cached LangSmith ``Client`` when tracing is configured, else ``None``."""
-    global _langsmith_client_cache
     if Client is None or traceable is None:
         return None
     api_key = _get_langsmith_api_key()
     if not api_key:
         return None
-    if _langsmith_client_cache is not None and _langsmith_client_cache[0] == api_key:
-        return _langsmith_client_cache[1]
+    cached = _langsmith_clients.get(api_key)
+    if cached is not None:
+        return cached
     os.environ.setdefault("LANGCHAIN_TRACING_V2", "true")
     os.environ.setdefault("LANGCHAIN_ENDPOINT", "https://api.smith.langchain.com")
     os.environ.setdefault("LANGCHAIN_PROJECT", "AttackGen")
@@ -105,7 +105,8 @@ def _get_langsmith_client() -> Client | None:
         client = Client(api_key=api_key)
     except Exception:
         return None
-    _langsmith_client_cache = (api_key, client)
+    _langsmith_clients.clear()
+    _langsmith_clients[api_key] = client
     return client
 
 
