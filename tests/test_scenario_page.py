@@ -89,6 +89,7 @@ def stub_streamlit(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "stream_chunks": [],
         "on_stream_chunk": None,
         "buttons": [],
+        "expanders": [],
         "page_links": [],
         "markdown": [],
         "captions": [],
@@ -99,6 +100,7 @@ def stub_streamlit(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         # the one holding a transient control was cleared before the run ended.
         "placeholders": [],
     }
+    in_status = [False]
 
     def _button(*args, **kwargs):
         label = args[0] if args else kwargs.get("label")
@@ -116,10 +118,21 @@ def stub_streamlit(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             if "label" in kwargs:
                 controls["status_labels"].append(kwargs["label"])
 
-        yield SimpleNamespace(update=_update)
+        in_status[0] = True
+        try:
+            yield SimpleNamespace(update=_update)
+        finally:
+            in_status[0] = False
 
     @contextmanager
-    def _expander(*_args, **_kwargs):
+    def _expander(*args, **kwargs):
+        label = args[0] if args else kwargs.get("label")
+        controls["expanders"].append({
+            "label": label,
+            "in_status": in_status[0],
+            "in_placeholder": bool(_OPEN_PLACEHOLDERS),
+            **kwargs,
+        })
         yield None
 
     def _tabs(labels, *_args, **_kwargs):
@@ -2757,4 +2770,132 @@ def test_regenerating_clears_the_previous_results_apply_state(
     assert not any(
         "reflects the techniques of the originally generated scenario" in c
         for c in stub_streamlit["captions"]
+    )
+
+
+def test_reasoning_persisted_and_rendered_outside_status_and_across_reruns(
+    stub_streamlit,
+    fake_session_state,
+    mock_litellm_completion,
+    disable_langsmith_tracing,
+) -> None:
+    """Extracted <think> reasoning must persist on Result and render in
+    _render_result (outside st.status), surviving downloads, reruns and
+    navigation."""
+    stub_streamlit["button_returns"] = True
+    mock_litellm_completion.content = "<think>step-by-step plan</think>\n# Scenario\n\nBody."
+
+    fake_session_state["chosen_model_provider"] = "OpenAI API"
+    fake_session_state["llm_model_name"] = "gpt-5.5"
+    fake_session_state["llm_api_key"] = "k"
+
+    _run_ready_page(
+        page_id="threat_group",
+        build_messages=lambda _request: [{"role": "user", "content": "x"}],
+        download_name="threat_group_scenario.md",
+        trace_name="Threat Group Scenario",
+        trace_tags=("threat_group_scenario",),
+    )
+
+    stored = _result(fake_session_state)
+    assert stored is not None
+    assert stored.thinking == "step-by-step plan"
+
+    reasoning_expanders = [
+        e for e in stub_streamlit["expanders"] if e["label"] == "View Model's Reasoning"
+    ]
+    assert len(reasoning_expanders) == 1
+    # Rendered inside result_placeholder (outside the st.status body).
+    assert reasoning_expanders[0]["in_placeholder"] is True
+    assert "step-by-step plan" in stub_streamlit["markdown"]
+
+    # Plain rerun (e.g. after clicking Download or navigating away and back):
+    # the reasoning expander must still render from the persisted Result.
+    stub_streamlit["button_returns"] = False
+    stub_streamlit["expanders"].clear()
+    stub_streamlit["markdown"].clear()
+
+    _run_ready_page(
+        page_id="threat_group",
+        build_messages=lambda _request: None,
+        requirements=_NOT_READY,
+        download_name="threat_group_scenario.md",
+        trace_name="Threat Group Scenario",
+        trace_tags=("threat_group_scenario",),
+    )
+
+    rerun_expanders = [
+        e for e in stub_streamlit["expanders"] if e["label"] == "View Model's Reasoning"
+    ]
+    assert len(rerun_expanders) == 1
+    assert rerun_expanders[0]["in_status"] is False
+    assert "step-by-step plan" in stub_streamlit["markdown"]
+
+
+def test_reasoning_preserved_across_narrative_enrichment(
+    stub_streamlit,
+    fake_session_state,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Narrative enrichment uses replace(current, ...) so Result.thinking
+    survives and remains rendered after enrichment replaces the base render."""
+    responses = iter([
+        "<think>base reasoning</think>\n# Scenario\n\nBody.",
+        "## Detection walkthrough\n\nStage 1.",
+    ])
+
+    def _fake_stream(_config, _messages):
+        yield next(responses)
+
+    monkeypatch.setattr("core.scenario_page.call_llm_stream", _fake_stream)
+    stub_streamlit["button_returns"] = True
+    fake_session_state["chosen_model_provider"] = "OpenAI API"
+    fake_session_state["llm_model_name"] = "gpt-5.5"
+    fake_session_state["llm_api_key"] = "k"
+
+    _run_ready_page(
+        page_id="threat_group",
+        build_messages=lambda _request: [{"role": "user", "content": "x"}],
+        download_name="AttackGen APT29 Enterprise.md",
+        trace_name="Threat Group Scenario",
+        trace_tags=("threat_group_scenario",),
+        build_defense=lambda _request: _DEFENSE_REPORT,
+        defense_narrative=True,
+    )
+
+    stored = _result(fake_session_state)
+    assert stored is not None
+    assert stored.thinking == "base reasoning"
+    assert stored.narrative == "## Detection walkthrough\n\nStage 1."
+    reasoning_expanders = [
+        e for e in stub_streamlit["expanders"] if e["label"] == "View Model's Reasoning"
+    ]
+    # Rendered once for base, once when enrichment replaces result_placeholder.
+    assert len(reasoning_expanders) == 2
+    assert all(e["in_placeholder"] is True for e in reasoning_expanders)
+
+
+def test_no_reasoning_expander_when_model_emits_no_thinking(
+    stub_streamlit,
+    fake_session_state,
+    mock_litellm_completion,
+    disable_langsmith_tracing,
+) -> None:
+    stub_streamlit["button_returns"] = True
+    mock_litellm_completion.content = "# Plain scenario"
+    fake_session_state["chosen_model_provider"] = "OpenAI API"
+    fake_session_state["llm_model_name"] = "gpt-5.5"
+    fake_session_state["llm_api_key"] = "k"
+
+    _run_ready_page(
+        page_id="threat_group",
+        build_messages=lambda _request: [{"role": "user", "content": "x"}],
+        download_name="threat_group_scenario.md",
+        trace_name="Threat Group Scenario",
+        trace_tags=("threat_group_scenario",),
+    )
+
+    assert _result(fake_session_state).thinking is None
+    assert not any(
+        e["label"] == "View Model's Reasoning" for e in stub_streamlit["expanders"]
     )

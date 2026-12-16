@@ -723,6 +723,7 @@ def _generate_and_render(
                 # after navigating (or after another page has generated) can't
                 # submit feedback against a different run.
                 run_id=st.session_state.get("run_id"),
+                thinking=thinking,
             )
 
             # This is the key phase boundary: persist the base result, its
@@ -730,12 +731,9 @@ def _generate_and_render(
             # enrichment. Everything after this point can fail without costing
             # the user the scenario they are already reading.
             stream_placeholder.empty()
-            st.markdown("---")
-            if thinking:
-                with st.expander("View Model's Reasoning"):
-                    st.markdown(thinking)
             results.persist(result)
             with result_placeholder.container():
+                st.markdown("---")
                 _render_result(result, variant="current")
             base_persisted = True
 
@@ -754,6 +752,7 @@ def _generate_and_render(
                     # render now that its optional companion is complete.
                     result_placeholder.empty()
                     with result_placeholder.container():
+                        st.markdown("---")
                         _render_result(enriched, variant="current_enriched")
 
             # A missing optional phase is a degraded success, not a failed run:
@@ -1130,14 +1129,18 @@ def _render_previous(
 def _render_result(result: Result, *, variant: str, stale: bool = False) -> None:
     """Render the finished scenario, its companion, and the result actions.
 
-    The order is fixed on purpose: what produced this result, a compact summary
-    and section index for a long document, the full Markdown (in side-by-side
-    tabs when a Detection & Response companion exists, so the reader switches
-    rather than scrolls), then one action area holding every next step.
-    ``variant`` ("current" / "previous" / …) namespaces the widget keys so a
-    generation run and a plain rerun can't collide on a Streamlit widget key.
+    The order is fixed on purpose: what produced this result, optional model
+    reasoning, a compact summary and section index for a long document, the
+    full Markdown (in side-by-side tabs when a Detection & Response companion
+    exists, so the reader switches rather than scrolls), then one action area
+    holding every next step. ``variant`` ("current" / "previous" / …)
+    namespaces the widget keys so a generation run and a plain rerun can't
+    collide on a Streamlit widget key.
     """
     _render_result_meta(result, stale=stale)
+    if result.thinking:
+        with st.expander("View Model's Reasoning"):
+            st.markdown(result.thinking)
     _render_summary_surface(result.text)
     if result.defense:
         scenario_tab, defense_tab = st.tabs(["📄 Scenario", "🛡️ Detection & Response"])
