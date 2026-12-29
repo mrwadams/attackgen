@@ -86,17 +86,6 @@ def tactic_shortname(phase_name: str | None) -> str | None:
     return "-".join(phase_name.split()).lower()
 
 
-def _add_tactic(tactics: list[str | None], tactic: str | None) -> None:
-    """Record a tactic, letting the first real tactic replace a ``None``."""
-    if not tactic:
-        if not tactics:
-            tactics.append(None)
-    elif None in tactics:
-        tactics[tactics.index(None)] = tactic
-    elif tactic not in tactics:
-        tactics.append(tactic)
-
-
 def build_layer(
     *,
     name: str,
@@ -114,8 +103,8 @@ def build_layer(
     earlier tactic-less entry rather than adding a second one. The parent of any
     scored sub-technique is expanded (``showSubtechniques``) in each of the
     child's columns so the child is visible in Navigator, which otherwise
-    collapses it out of view. Returns ``None`` for a
-    matrix with no Navigator domain, so callers can skip the download button.
+    collapses it out of view. Returns ``None`` for a matrix with no Navigator
+    domain, so callers can skip the download button.
     """
     domain = DOMAIN_BY_MATRIX.get(matrix)
     if domain is None:
@@ -132,18 +121,9 @@ def build_layer(
     # One entry per (ID, tactic): a multi-tactic technique the kill chain
     # placed under two phases is highlighted in both columns.
     entries_by_id: dict[str, list[dict[str, object]]] = {}
-    # Parents of any scored sub-technique, so we can expand them below —
-    # Navigator collapses sub-techniques by default, hiding a scored one until
-    # its parent is expanded. Maps parent ID -> the children's tactics.
-    parents_to_expand: dict[str, list[str | None]] = {}
     for technique_id, tactic in techniques:
         if not technique_id:
             continue
-        # Remove only the numeric sub-technique suffix: T1059.001 -> T1059,
-        # AML.T0043.001 -> AML.T0043. The ATLAS namespace dot is not a suffix.
-        parent_id = technique_id[:-4] if re.search(r"\.[0-9]{3}$", technique_id) else None
-        if parent_id:
-            _add_tactic(parents_to_expand.setdefault(parent_id, []), tactic)
         entries = entries_by_id.setdefault(technique_id, [])
         if entries and not tactic:
             continue
@@ -164,31 +144,41 @@ def build_layer(
         entries.append(entry)
         layer_techniques.append(entry)
 
+    # Parents of any scored sub-technique, so we can expand them below —
+    # Navigator collapses sub-techniques by default, hiding a scored one until
+    # its parent is expanded. Maps parent ID -> the columns its children sit
+    # in: a tactic, or None for an untagged child, which shows in every column.
+    parents_to_expand: dict[str, list[str | None]] = {}
+    for entry in layer_techniques:
+        technique_id = str(entry["techniqueID"])
+        # Remove only the numeric sub-technique suffix: T1059.001 -> T1059,
+        # AML.T0043.001 -> AML.T0043. The ATLAS namespace dot is not a suffix.
+        if not re.search(r"\.[0-9]{3}$", technique_id):
+            continue
+        columns = parents_to_expand.setdefault(technique_id[:-4], [])
+        if entry.get("tactic") not in columns:
+            columns.append(entry.get("tactic"))
+
     # Expand each parent in every column a scored sub-technique sits in. If the
     # parent is itself scored there (or without a tactic, which covers every
     # column), flag that entry; otherwise add a bare expand-only entry (no
     # highlight), mirroring MITRE's own ATLAS layers.
-    for parent_id, tactics in parents_to_expand.items():
+    for parent_id, columns in parents_to_expand.items():
         scored = entries_by_id.get(parent_id, [])
-        for tactic in tactics:
-            match = next(
-                (
-                    e
-                    for e in scored
-                    if tactic is None or "tactic" not in e or e["tactic"] == tactic
-                ),
-                None,
-            )
+        if None in columns:
+            for entry in scored:
+                entry["showSubtechniques"] = True
+            if not any("tactic" not in e for e in scored):
+                layer_techniques.append({"techniqueID": parent_id, "showSubtechniques": True})
+            continue
+        for tactic in columns:
+            match = next((e for e in scored if e.get("tactic") in (None, tactic)), None)
             if match is not None:
                 match["showSubtechniques"] = True
                 continue
-            parent_entry: dict[str, object] = {
-                "techniqueID": parent_id,
-                "showSubtechniques": True,
-            }
-            if tactic:
-                parent_entry["tactic"] = tactic
-            layer_techniques.append(parent_entry)
+            layer_techniques.append(
+                {"techniqueID": parent_id, "tactic": tactic, "showSubtechniques": True}
+            )
 
     return {
         "name": name,

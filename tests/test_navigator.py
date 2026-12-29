@@ -303,6 +303,30 @@ class TestBuildLayer:
             ("initial-access", False, True),
         ]
 
+    def test_untagged_sibling_keeps_parent_expanded_in_every_column(self):
+        # T1059.002 has no tactic, so it shows in every column; a tagged
+        # sibling must not narrow the parent's expansion to one column.
+        layer = build_layer(
+            name="Test",
+            matrix="Enterprise",
+            techniques=[("T1059.002", None), ("T1059.001", "execution")],
+        )
+        parents = [t for t in layer["techniques"] if t["techniqueID"] == "T1059"]
+        assert parents == [{"techniqueID": "T1059", "showSubtechniques": True}]
+
+    def test_untagged_child_expands_every_scored_parent_entry(self):
+        layer = build_layer(
+            name="Test",
+            matrix="Enterprise",
+            techniques=[("T1059", "execution"), ("T1059", "persistence"), ("T1059.001", None)],
+        )
+        parents = [t for t in layer["techniques"] if t["techniqueID"] == "T1059"]
+        assert [(t.get("tactic"), "score" in t, t.get("showSubtechniques")) for t in parents] == [
+            ("execution", True, True),
+            ("persistence", True, True),
+            (None, False, True),
+        ]
+
     def test_duplicate_subtechnique_upgrades_parent_expansion_tactic(self):
         layer = build_layer(
             name="Test",
