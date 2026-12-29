@@ -36,6 +36,7 @@ from core.result import HANDOFF_KEY, Result, Results
 from core.scenario_page import (
     BASE_PHASE,
     _SCRIPT_CONTROL,
+    _retry_narrative,
     _stream_on_worker,
     _unique_filenames,
     run_scenario_page,
@@ -1213,8 +1214,6 @@ def test_narrative_retry_waits_for_setup_to_be_complete(
     to be complete. While Setup has blockers, the click warns, makes no model
     call, and leaves the base result and retry control intact; once Setup is
     complete again, retrying proceeds normally."""
-    import core.scenario_page as scenario_page_module
-
     _generate_with_narrative(
         stub_streamlit,
         fake_session_state,
@@ -1224,13 +1223,12 @@ def test_narrative_retry_waits_for_setup_to_be_complete(
     assert len(controllable_stream.calls) == 2
 
     retry_calls: list[str] = []
-    real_retry_narrative = scenario_page_module._retry_narrative
 
     def _spy_retry_narrative(*, keys, trace_name):
         retry_calls.append(trace_name)
-        return real_retry_narrative(keys=keys, trace_name=trace_name)
+        return _retry_narrative(keys=keys, trace_name=trace_name)
 
-    monkeypatch.setattr(scenario_page_module, "_retry_narrative", _spy_retry_narrative)
+    monkeypatch.setattr("core.scenario_page._retry_narrative", _spy_retry_narrative)
 
     _click(stub_streamlit, "threat_group_retry_narrative")
     stub_streamlit["button_returns"] = False
