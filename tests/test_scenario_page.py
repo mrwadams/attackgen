@@ -2878,7 +2878,7 @@ def test_reasoning_preserved_across_narrative_enrichment(
         trace_name="Threat Group Scenario",
         trace_tags=("threat_group_scenario",),
         build_defense=lambda _request: _DEFENSE_REPORT,
-        defense_narrative=True,
+        capture_inputs=_narrative_request,
     )
 
     stored = _result(fake_session_state)
