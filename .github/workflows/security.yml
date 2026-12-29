@@ -54,7 +54,11 @@ jobs:
           # suppress it here with `--ignore-vuln GHSA-xxxx` and a reason, so
           # the exception lands in a reviewable diff rather than being blanket
           # ignored by continue-on-error.
-          pip-audit --desc
+          #
+          # CVE-2026-137940: pillow 13.0.0 ImageMath INT32_MIN / -1 crash. No
+          # fixed release yet. pillow is transitive and AttackGen never calls
+          # ImageMath. Drop this once pillow ships a fix.
+          pip-audit --desc --ignore-vuln CVE-2026-137940
 
       - name: Upload security reports
         uses: actions/upload-artifact@v7
