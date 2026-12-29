@@ -181,6 +181,38 @@ class TestResolveThreatGroup:
         assert kc.all_techniques == expected
         assert kc.techniques == expected
 
+    @pytest.mark.parametrize("seed", range(20))
+    def test_multi_tactic_technique_is_not_sampled_for_two_phases(self, monkeypatch, seed):
+        # T1078 is Initial Access's only technique, so Persistence must take
+        # T1543 rather than repeat T1078.
+        class SharedTechniqueData(FakeMitreData):
+            _TECHS = [
+                ("attack-pattern--1", "Valid Accounts", "T1078", ["initial-access", "persistence"]),
+                ("attack-pattern--2", "Create or Modify System Process", "T1543", ["persistence"]),
+            ]
+            _TACTICS = [("initial-access", "Initial Access"), ("persistence", "Persistence")]
+
+            def get_techniques_used_by_group(self, stix_id):
+                return [
+                    {
+                        "object": {
+                            "id": sid,
+                            "name": name,
+                            "kill_chain_phases": [{"phase_name": p} for p in phases],
+                        }
+                    }
+                    for sid, name, _ext, phases in self._TECHS
+                ]
+
+        monkeypatch.setattr(ad, "mitre_data_for_matrix", lambda matrix: SharedTechniqueData())
+        kc = ad.resolve_threat_group_kill_chain("Enterprise", "TESTGROUP", seed=seed)
+
+        assert [(t["Phase Name"], t["ATT&CK ID"]) for t in kc.techniques] == [
+            ("Initial Access", "T1078"),
+            ("Persistence", "T1543"),
+        ]
+        assert len(kc.all_techniques) == 3
+
     def test_later_invalid_phase_raises(self, monkeypatch):
         class BadLaterPhaseData(FakeMitreData):
             def get_techniques_used_by_group(self, stix_id):

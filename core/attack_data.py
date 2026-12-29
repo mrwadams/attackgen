@@ -16,7 +16,9 @@ Parity with the old page-1 logic is deliberate and load-bearing:
   * Enterprise/ICS sample **one technique per kill-chain phase**, drawn from the
     *non-deduplicated* technique set (so a technique listed under a phase several
     times is proportionally more likely to be picked) — matching the UI, whose
-    kill chain varies run to run. ``resolve_threat_group_kill_chain`` is a plain
+    kill chain varies run to run. A multi-tactic technique is listed under each
+    of its phases, but the sample avoids giving one technique to two phases
+    unless a phase has no other choice. ``resolve_threat_group_kill_chain`` is a plain
     function over cached data (not itself cached), so each call resamples; pass
     ``seed`` for a deterministic draw.
   * ATLAS uses the case study's full documented procedure, no sampling.
@@ -24,6 +26,7 @@ Parity with the old page-1 logic is deliberate and load-bearing:
 
 from __future__ import annotations
 
+import random
 import re
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -319,6 +322,36 @@ def _tactic_names(mitre: MitreAttackData) -> MappingProxyType[str, str]:
     })
 
 
+def _sample_one_per_phase(rows: list[dict], seed: int | None) -> list[dict]:
+    """Pick one row per phase, preferring a technique no other phase has taken.
+
+    ``rows`` are in phase order and may list a multi-tactic technique under
+    several phases. Phases with the fewest distinct techniques are filled first,
+    so a small phase gets its pick before a larger one can take it. A phase whose
+    every technique is already used still gets one, repeated, rather than being
+    dropped. Returns the picks in phase order.
+    """
+    by_phase: dict[str, list[dict]] = {}
+    for row in rows:
+        by_phase.setdefault(row["Phase Name"], []).append(row)
+    phase_order = list(by_phase)
+    fill_order = sorted(
+        phase_order,
+        key=lambda p: (len({r["ATT&CK ID"] for r in by_phase[p]}), phase_order.index(p)),
+    )
+
+    rng = random.Random(seed)
+    used: set[str] = set()
+    picks: dict[str, dict] = {}
+    for phase in fill_order:
+        candidates = by_phase[phase]
+        fresh = [r for r in candidates if r["ATT&CK ID"] not in used]
+        pick = rng.choice(fresh or candidates)
+        used.add(pick["ATT&CK ID"])
+        picks[phase] = pick
+    return [picks[p] for p in phase_order]
+
+
 def resolve_threat_group_kill_chain(
     matrix: str, group_alias: str, *, seed: int | None = None
 ) -> KillChain:
@@ -327,7 +360,8 @@ def resolve_threat_group_kill_chain(
     Resolve the group's techniques, expanding each across all of its
     ``kill_chain_phases`` (skipping techniques with no phases), dedupe for
     display, name and order the phases by the matrix's tactics, then sample one
-    technique per phase from the *non-deduplicated* set. ``seed`` makes the
+    technique per phase from the *non-deduplicated* set, preferring techniques
+    no other phase has taken (see ``_sample_one_per_phase``). ``seed`` makes the
     sampling deterministic; ``None`` reproduces the UI's per-call randomness.
     Returns a ``KillChain`` with empty technique lists when the group has no
     associated techniques (or none carry kill-chain phases). Raises ``ValueError``
@@ -379,17 +413,8 @@ def resolve_threat_group_kill_chain(
     techniques_df = techniques_df.sort_values("Phase Name")
     techniques_df_llm = techniques_df_llm.sort_values("Phase Name")
 
-    selected_techniques_df = (
-        techniques_df_llm.groupby("Phase Name", observed=False)
-        .apply(
-            lambda x: x.sample(n=1, random_state=seed) if not x.empty else pd.DataFrame(columns=x.columns),
-            include_groups=False,
-        )
-        .reset_index()
-    )
-
     all_records = _records(techniques_df.sort_values("Phase Name"))
-    sampled_records = _records(selected_techniques_df)
+    sampled_records = _sample_one_per_phase(_records(techniques_df_llm), seed)
     return KillChain(
         matrix=matrix,
         group_alias=group_alias,
