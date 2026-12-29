@@ -162,9 +162,8 @@ class ScenarioRequest:
     ``techniques`` holds the techniques the scenario is built from, in the
     page's own form (page 1's kill-chain records, page 2's display labels); its
     length is the technique count. ``modifiers`` is ``None`` when the page
-    captures none, in which case the coordinator falls back to its own
-    ``defense_narrative`` flag. ``scenario_type``, ``identity`` and
-    ``captured_at`` are stamped by the coordinator when Generate is pressed.
+    captures none, in which case no purple-team narrative runs.
+    ``scenario_type``, ``identity`` and ``captured_at`` are stamped by the coordinator when Generate is pressed.
     """
 
     organisation: Organisation | None = None
