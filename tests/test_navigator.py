@@ -261,14 +261,47 @@ class TestBuildLayer:
         assert [t["techniqueID"] for t in layer["techniques"]] == ["T1059", "T1078"]
         assert layer["techniques"][0]["tactic"] == "execution"
 
-    def test_duplicate_id_keeps_first_tactic(self):
+    def test_same_id_under_two_tactics_gets_an_entry_per_tactic(self):
+        # A kill chain that puts T1078 under two phases must highlight both.
         layer = build_layer(
             name="Test",
             matrix="Enterprise",
-            techniques=[("T1059", "execution"), ("T1059", "persistence")],
+            techniques=[
+                ("T1078", "initial-access"),
+                ("T1078", "persistence"),
+                ("T1078", "initial-access"),
+                ("T1078", None),
+            ],
         )
-        assert len(layer["techniques"]) == 1
-        assert layer["techniques"][0]["tactic"] == "execution"
+        assert [(t["techniqueID"], t["tactic"]) for t in layer["techniques"]] == [
+            ("T1078", "initial-access"),
+            ("T1078", "persistence"),
+        ]
+
+    def test_subtechniques_under_two_tactics_expand_parent_in_both(self):
+        layer = build_layer(
+            name="Test",
+            matrix="Enterprise",
+            techniques=[("T1078.004", "persistence"), ("T1078.001", "defense-evasion")],
+        )
+        expands = [
+            (t["techniqueID"], t["tactic"])
+            for t in layer["techniques"]
+            if t.get("showSubtechniques")
+        ]
+        assert expands == [("T1078", "persistence"), ("T1078", "defense-evasion")]
+
+    def test_scored_parent_flagged_only_in_its_own_column(self):
+        layer = build_layer(
+            name="Test",
+            matrix="Enterprise",
+            techniques=[("T1078", "persistence"), ("T1078.001", "persistence"), ("T1078.004", "initial-access")],
+        )
+        parents = [t for t in layer["techniques"] if t["techniqueID"] == "T1078"]
+        assert [(t["tactic"], "score" in t, t.get("showSubtechniques")) for t in parents] == [
+            ("persistence", True, True),
+            ("initial-access", False, True),
+        ]
 
     def test_duplicate_subtechnique_upgrades_parent_expansion_tactic(self):
         layer = build_layer(

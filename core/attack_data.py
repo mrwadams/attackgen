@@ -272,7 +272,8 @@ class KillChain:
 
     ``techniques`` is the set actually fed to the model (sampled one-per-phase for
     Enterprise/ICS; the full procedure for ATLAS). ``all_techniques`` is the full
-    deduplicated set for display. Each is a list of JSON-native dicts with keys
+    set for display, one row per (technique, phase), so a multi-tactic technique
+    appears once under each of its phases. Each is a list of JSON-native dicts with keys
     ``Technique Name`` / ``ATT&CK ID`` / ``Phase Name``. ``kill_chain_string`` is
     the ``"Phase: Name (ID)"`` newline-joined form the prompt consumes.
     """
