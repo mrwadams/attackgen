@@ -248,6 +248,100 @@ class TestBuildLayer:
         )
         assert len(layer["techniques"]) == 1
 
+    def test_duplicate_id_upgrades_tacticless_entry_in_place(self):
+        layer = build_layer(
+            name="Test",
+            matrix="Enterprise",
+            techniques=[
+                ("T1059", None),
+                ("T1078", "initial-access"),
+                ("T1059", "execution"),
+            ],
+        )
+        assert [t["techniqueID"] for t in layer["techniques"]] == ["T1059", "T1078"]
+        assert layer["techniques"][0]["tactic"] == "execution"
+
+    def test_same_id_under_two_tactics_gets_an_entry_per_tactic(self):
+        # A kill chain that puts T1078 under two phases must highlight both.
+        layer = build_layer(
+            name="Test",
+            matrix="Enterprise",
+            techniques=[
+                ("T1078", "initial-access"),
+                ("T1078", "persistence"),
+                ("T1078", "initial-access"),
+                ("T1078", None),
+            ],
+        )
+        assert [(t["techniqueID"], t["tactic"]) for t in layer["techniques"]] == [
+            ("T1078", "initial-access"),
+            ("T1078", "persistence"),
+        ]
+
+    def test_subtechniques_under_two_tactics_expand_parent_in_both(self):
+        layer = build_layer(
+            name="Test",
+            matrix="Enterprise",
+            techniques=[("T1078.004", "persistence"), ("T1078.001", "defense-evasion")],
+        )
+        expands = [
+            (t["techniqueID"], t["tactic"])
+            for t in layer["techniques"]
+            if t.get("showSubtechniques")
+        ]
+        assert expands == [("T1078", "persistence"), ("T1078", "defense-evasion")]
+
+    def test_scored_parent_flagged_only_in_its_own_column(self):
+        layer = build_layer(
+            name="Test",
+            matrix="Enterprise",
+            techniques=[("T1078", "persistence"), ("T1078.001", "persistence"), ("T1078.004", "initial-access")],
+        )
+        parents = [t for t in layer["techniques"] if t["techniqueID"] == "T1078"]
+        assert [(t["tactic"], "score" in t, t.get("showSubtechniques")) for t in parents] == [
+            ("persistence", True, True),
+            ("initial-access", False, True),
+        ]
+
+    def test_untagged_sibling_keeps_parent_expanded_in_every_column(self):
+        # T1059.002 has no tactic, so it shows in every column; a tagged
+        # sibling must not narrow the parent's expansion to one column.
+        layer = build_layer(
+            name="Test",
+            matrix="Enterprise",
+            techniques=[("T1059.002", None), ("T1059.001", "execution")],
+        )
+        parents = [t for t in layer["techniques"] if t["techniqueID"] == "T1059"]
+        assert parents == [{"techniqueID": "T1059", "showSubtechniques": True}]
+
+    def test_untagged_child_expands_every_scored_parent_entry(self):
+        layer = build_layer(
+            name="Test",
+            matrix="Enterprise",
+            techniques=[("T1059", "execution"), ("T1059", "persistence"), ("T1059.001", None)],
+        )
+        parents = [t for t in layer["techniques"] if t["techniqueID"] == "T1059"]
+        assert [(t.get("tactic"), "score" in t, t.get("showSubtechniques")) for t in parents] == [
+            ("execution", True, True),
+            ("persistence", True, True),
+            (None, False, True),
+        ]
+
+    def test_duplicate_subtechnique_upgrades_parent_expansion_tactic(self):
+        layer = build_layer(
+            name="Test",
+            matrix="Enterprise",
+            techniques=[("T1059.001", None), ("T1059.001", "execution")],
+        )
+        assert [t["techniqueID"] for t in layer["techniques"]] == ["T1059.001", "T1059"]
+        by_id = {t["techniqueID"]: t for t in layer["techniques"]}
+        assert by_id["T1059.001"]["tactic"] == "execution"
+        assert by_id["T1059"] == {
+            "techniqueID": "T1059",
+            "showSubtechniques": True,
+            "tactic": "execution",
+        }
+
     def test_empty_or_missing_ids_skipped(self):
         layer = build_layer(
             name="Test",
