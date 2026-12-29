@@ -42,8 +42,10 @@ delivery mechanics, and applies to both.
   air-gapped SOC. (A deliberate departure from CDN-based report skills; keep it
   network-free.)
 - **Print-friendly.** Keep the template's `@media print` block: it hides the
-  toolbar, expands collapsed sections, reveals facilitator material, and keeps
-  cards intact across page breaks — so "Print / PDF" yields a usable handout.
+  toolbar, expands collapsed sections, respects the active
+  facilitator/participant view, and keeps cards intact across page breaks — so
+  "Print / PDF" yields a usable handout without leaking facilitator answers in
+  participant view.
 - **Theme-aware.** Keep the `prefers-color-scheme` light/dark variables.
 - **Data fidelity.** As in `SKILL.md`, every technique, DET id, log source,
   mitigation, STRIDE ID and archetype field in the HTML traces to an MCP tool

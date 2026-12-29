@@ -101,10 +101,14 @@
   /* Detection scorecard */
   .scorecard td:last-child{white-space:nowrap}
   .score{display:inline-flex;gap:4px}
-  .score label{font-size:12px;border:1px solid var(--line);border-radius:6px;padding:2px 7px;cursor:pointer;color:var(--muted)}
-  .score input{display:none}
-  .score input:checked+span{font-weight:700}
+  .score label{position:relative;font-size:12px;border:1px solid var(--line);border-radius:6px;padding:2px 7px;cursor:pointer;color:var(--muted)}
+  .score input{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+  .score input:checked+span{font-weight:700;color:var(--ink)}
   .score .yes input:checked~*{color:var(--accent-ink)}
+  .score label:has(input:checked){border-color:var(--ink);background:var(--chip)}
+  .score label.yes:has(input:checked){border-color:var(--accent)}
+  .score label:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:2px}
+  @supports not selector(:has(*)){.score input:focus-visible+span{outline:2px solid var(--accent);outline-offset:2px;border-radius:3px}}
   .checklist{list-style:none;margin:0;padding:0}
   .checklist li{padding:6px 0 6px 30px;position:relative}
   .checklist li::before{content:"";position:absolute;left:0;top:7px;width:16px;height:16px;border:2px solid var(--muted);border-radius:4px}
@@ -116,11 +120,10 @@
 
   footer{color:var(--muted);font-size:13px;text-align:center;margin-top:28px}
 
-  /* Print: clean facilitator handout */
+  /* Print: clean handout respecting the active view mode */
   @media print{
     :root{--bg:#fff;--panel:#fff;--ink:#000;--muted:#444;--line:#bbb;--chip:#f0f0f0;--shadow:none}
     .toolbar,button{display:none !important}
-    body.participant .facilitator-only{display:block !important}
     section{break-inside:avoid;border:1px solid #ccc;box-shadow:none}
     details{border:none;padding:0}details summary::before{display:none}
     /* Wide inline visuals (e.g. an optional SVG kill-chain ribbon) scale to the page. */
@@ -232,7 +235,8 @@
 </section>
 
 <footer>
-  Attack &amp; detection data from the <strong>AttackGen</strong> MCP server (MITRE ATT&amp;CK v18). Exercise authored for tabletop use — validate against your own environment before relying on it.
+  <!-- FILL: framework and version from AttackGen MCP server -->
+  Attack &amp; detection data from the <strong>AttackGen</strong> MCP server (MITRE ATT&amp;CK v19.1). Exercise authored for tabletop use — validate against your own environment before relying on it.
 </footer>
 </div>
 
