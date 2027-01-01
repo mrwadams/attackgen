@@ -60,7 +60,7 @@ from core.feedback import render_feedback_widget
 from core.llm import call_llm_stream
 from core.navigator import layer_filename, navigator_for_domain
 from core.request import RequestIdentity, ScenarioRequest
-from core.response import clean_model_response, stream_filter_thinking
+from core.response import clean_stream_response, stream_filter_thinking
 from core.result import Result, Results
 from core.schemas import MODEL_KEY, PROVIDER_KEY, LLMConfig
 from core.sidebar import SetupState
@@ -620,7 +620,6 @@ def _generate_and_render(
     stream_placeholder = st.empty()
     result_placeholder = st.empty()
     raw_chunks: list[str] = []
-    scenario_text: str | None = None
     base_persisted = False
 
     def set_phase(status, phase: str, *, state: str = "running") -> None:
@@ -684,10 +683,9 @@ def _generate_and_render(
                         )
                     )
                 )
-            scenario_text = "".join(raw_chunks)
             set_phase(status, "Base scenario available")
 
-            thinking, cleaned = clean_model_response(scenario_text)
+            thinking, cleaned = clean_stream_response(raw_chunks)
             if not cleaned:
                 status.update(label="The model returned no scenario.", state="error")
                 st.session_state[keys.status] = _failure(
@@ -782,8 +780,8 @@ def _generate_and_render(
         )
 
     # Whether this run rendered anything is what matters, not whether the model
-    # returned text: a stream that produced only reasoning tags, or failed after
-    # partial output, leaves `scenario_text` set with nothing on the page.
+    # returned text: a stream that produced only reasoning, or failed after
+    # partial output, leaves `raw_chunks` filled with nothing on the page.
     previous = results.get(keys.page_id)
     if not base_persisted and previous is not None:
         _render_previous(previous)
@@ -952,7 +950,7 @@ def _stream_defense_narrative(
     placeholder.empty()
     if st.session_state.pop(stop_key, False):
         return None, _failure(NARRATIVE_PHASE, "stopped")
-    _, cleaned = clean_model_response("".join(chunks))
+    _, cleaned = clean_stream_response(chunks)
     if not cleaned:
         return None, _failure(
             NARRATIVE_PHASE, "error", "the model returned no narrative"

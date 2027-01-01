@@ -14,7 +14,12 @@ from unittest.mock import MagicMock
 import pytest
 
 import core.llm as llm_module
-from core.response import clean_model_response, stream_filter_thinking
+from core.response import (
+    Reasoning,
+    clean_model_response,
+    clean_stream_response,
+    stream_filter_thinking,
+)
 from core.schemas import LLMConfig
 
 _build_litellm_kwargs = llm_module._build_litellm_kwargs
@@ -627,21 +632,13 @@ def test_call_llm_stream_wraps_reasoning_content_and_filters_live(
     raw_chunks = list(
         llm_module.call_llm_stream(config, [{"role": "user", "content": "hi"}])
     )
-    assert raw_chunks == [
-        "<think>\n",
-        "first ",
-        "thought",
-        "\n</think>\n",
-        "# Scenario\n",
-        "Body.",
-    ]
+    assert raw_chunks == ["first ", "thought", "# Scenario\n", "Body."]
+    assert [isinstance(c, Reasoning) for c in raw_chunks] == [True, True, False, False]
 
     visible = "".join(stream_filter_thinking(raw_chunks))
-    assert "first " not in visible
-    assert "thought" not in visible
-    assert visible.strip() == "# Scenario\nBody."
+    assert visible == "# Scenario\nBody."
 
-    thinking, cleaned = clean_model_response("".join(raw_chunks))
+    thinking, cleaned = clean_stream_response(raw_chunks)
     assert thinking == "first thought"
     assert cleaned == "# Scenario\nBody."
 
@@ -676,10 +673,9 @@ def test_call_llm_stream_handles_interleaved_reasoning_blocks(
     assert "plan 2" not in visible
     assert "Part 1." in visible and "Part 2." in visible
 
-    thinking, cleaned = clean_model_response("".join(raw_chunks))
-    assert thinking == "plan 1\n\nplan 2"
-    assert "Part 1." in cleaned and "Part 2." in cleaned
-    assert "plan 1" not in cleaned and "plan 2" not in cleaned
+    thinking, cleaned = clean_stream_response(raw_chunks)
+    assert thinking == "plan 1plan 2"
+    assert cleaned == "Part 1.Part 2."
 
 
 def test_call_llm_stream_closes_think_block_when_only_reasoning_arrives(
@@ -705,9 +701,9 @@ def test_call_llm_stream_closes_think_block_when_only_reasoning_arrives(
     raw_chunks = list(
         llm_module.call_llm_stream(config, [{"role": "user", "content": "hi"}])
     )
-    assert raw_chunks == ["<think>\n", "only ", "thinking", "\n</think>\n"]
-    assert "".join(stream_filter_thinking(raw_chunks)) == "\n"
-    thinking, cleaned = clean_model_response("".join(raw_chunks))
+    assert raw_chunks == ["only ", "thinking"]
+    assert "".join(stream_filter_thinking(raw_chunks)) == ""
+    thinking, cleaned = clean_stream_response(raw_chunks)
     assert thinking == "only thinking"
     assert cleaned == ""
 
@@ -759,8 +755,93 @@ def test_call_llm_stream_ignores_non_string_reasoning_and_handles_early_close(
 
     gen = llm_module.call_llm_stream(config, [{"role": "user", "content": "hi"}])
     assert next(gen) == "visible"
-    assert next(gen) == "<think>\n"
-    assert next(gen) == "mid-thought"
+    chunk = next(gen)
+    assert chunk == "mid-thought" and isinstance(chunk, Reasoning)
     gen.close()
 
     assert closed is True
+
+
+def _stream_of(*deltas: dict) -> list[SimpleNamespace]:
+    return [
+        SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(**d))])
+        for d in deltas
+    ]
+
+
+def test_call_llm_stream_reasoning_mid_reply_leaves_markdown_intact(
+    disable_langsmith, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import litellm
+
+    chunks_in = _stream_of(
+        {"content": "# Title\n\n## Scen"},
+        {"reasoning_content": "RC-INTERLEAVED"},
+        {"content": "ario Title & Overview\n\n| a | b"},
+        {"reasoning_content": "RC-TABLE"},
+        {"content": " |\n|---|---|\n| 1 | 2 |"},
+    )
+    monkeypatch.setattr(litellm, "completion", lambda **_k: iter(chunks_in))
+    config = LLMConfig(provider="OpenAI API", model_name="gpt-5.5", api_key="k")
+
+    raw_chunks = list(
+        llm_module.call_llm_stream(config, [{"role": "user", "content": "hi"}])
+    )
+    expected = "# Title\n\n## Scenario Title & Overview\n\n| a | b |\n|---|---|\n| 1 | 2 |"
+    assert "".join(stream_filter_thinking(raw_chunks)) == expected
+    thinking, cleaned = clean_stream_response(raw_chunks)
+    assert cleaned == expected
+    assert thinking == "RC-INTERLEAVEDRC-TABLE"
+
+
+def test_call_llm_stream_prefers_inline_think_over_reasoning_content(
+    disable_langsmith, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import litellm
+
+    reply = "<think>INLINE reasoning</think>Body."
+    monkeypatch.setattr(
+        litellm,
+        "completion",
+        lambda **_k: iter(
+            _stream_of({"reasoning_content": "RC-DUPLICATE"}, {"content": reply})
+        ),
+    )
+    config = LLMConfig(provider="OpenAI API", model_name="gpt-5.5", api_key="k")
+
+    raw_chunks = list(
+        llm_module.call_llm_stream(config, [{"role": "user", "content": "hi"}])
+    )
+    assert clean_stream_response(raw_chunks) == ("INLINE reasoning", "Body.")
+
+    # The non-streaming path resolves the same response the same way.
+    message = SimpleNamespace(content=reply, reasoning_content="RC-DUPLICATE")
+    monkeypatch.setattr(
+        litellm,
+        "completion",
+        lambda **_k: SimpleNamespace(choices=[SimpleNamespace(message=message)]),
+    )
+    raw = call_llm(config, [{"role": "user", "content": "hi"}])
+    assert clean_model_response(raw) == ("INLINE reasoning", "Body.")
+
+
+def test_call_llm_keeps_reasoning_when_content_only_mentions_the_tag(
+    disable_langsmith, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import litellm
+
+    message = SimpleNamespace(
+        content="Models wrap reasoning in a <think> tag.", reasoning_content="RC"
+    )
+    monkeypatch.setattr(
+        litellm,
+        "completion",
+        lambda **_k: SimpleNamespace(choices=[SimpleNamespace(message=message)]),
+    )
+    config = LLMConfig(provider="OpenAI API", model_name="gpt-5.5", api_key="k")
+
+    thinking, cleaned = clean_model_response(
+        call_llm(config, [{"role": "user", "content": "hi"}])
+    )
+    assert thinking == "RC"
+    assert cleaned == "Models wrap reasoning in a <think> tag."

@@ -15,6 +15,17 @@ _FENCE_LINE = re.compile(r"^\s*```", re.MULTILINE)
 _MARKDOWN_OPENER = re.compile(r"^\s*```(markdown|md)[ \t]*$", re.MULTILINE | re.IGNORECASE)
 
 
+class Reasoning(str):
+    """A streamed reasoning delta, kept apart from the reply text.
+
+    ``core.llm.call_llm_stream`` yields LiteLLM's ``delta.reasoning_content`` as
+    this type rather than wrapping it in ``<think>`` text, so reasoning that
+    resumes mid-reply never splits a heading or table row.
+    :func:`stream_filter_thinking` drops it and :func:`clean_stream_response`
+    collects it.
+    """
+
+
 def stream_filter_thinking(deltas: Iterable[str]) -> Iterator[str]:
     """Yield text deltas with ``<think>...</think>`` regions suppressed.
 
@@ -27,6 +38,8 @@ def stream_filter_thinking(deltas: Iterable[str]) -> Iterator[str]:
     buf = ""
     inside = False
     for delta in deltas:
+        if isinstance(delta, Reasoning):
+            continue
         buf += delta
         while True:
             if inside:
@@ -54,7 +67,9 @@ def stream_filter_thinking(deltas: Iterable[str]) -> Iterator[str]:
         yield buf
 
 
-def clean_model_response(text: str) -> tuple[str | None, str]:
+def clean_model_response(
+    text: str, reasoning: str | None = None
+) -> tuple[str | None, str]:
     """Pull out all ``<think>...</think>`` reasoning blocks and strip an outer Markdown fence.
 
     Some reasoning models wrap their chain-of-thought in ``<think>`` tags (or
@@ -69,6 +84,10 @@ def clean_model_response(text: str) -> tuple[str | None, str]:
     ```` ```powershell ````, is a deliberate code block and stays. Fences inside
     the text are never touched.
 
+    ``reasoning`` is a provider's separately reported reasoning. It is used
+    only when ``text`` holds no non-empty ``<think>`` block, so a provider that
+    sends both is not shown the same reasoning twice.
+
     Returns ``(thinking_or_None, cleaned)``.
     """
     blocks = [
@@ -76,7 +95,10 @@ def clean_model_response(text: str) -> tuple[str | None, str]:
         for block in re.findall(r"<think>(.*?)</think>", text, re.DOTALL)
         if block.strip()
     ]
-    thinking = "\n\n".join(blocks) if blocks else None
+    if blocks:
+        thinking = "\n\n".join(blocks)
+    else:
+        thinking = reasoning.strip() if reasoning and reasoning.strip() else None
     cleaned = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
     outer = _OUTER_FENCE.fullmatch(cleaned)
     if outer and (
@@ -85,3 +107,15 @@ def clean_model_response(text: str) -> tuple[str | None, str]:
     ):
         cleaned = outer["body"].strip()
     return thinking, cleaned
+
+
+def clean_stream_response(chunks: Iterable[str]) -> tuple[str | None, str]:
+    """:func:`clean_model_response` for the chunks of ``call_llm_stream``.
+
+    Joins the :class:`Reasoning` chunks and the reply chunks separately, so the
+    reply reads exactly as the provider sent it.
+    """
+    chunks = list(chunks)
+    reasoning = "".join(c for c in chunks if isinstance(c, Reasoning))
+    text = "".join(c for c in chunks if not isinstance(c, Reasoning))
+    return clean_model_response(text, reasoning)
