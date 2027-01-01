@@ -73,6 +73,11 @@ def clean_model_response(
 ) -> tuple[str | None, str]:
     """Pull out all ``<think>...</think>`` reasoning blocks and strip an outer Markdown fence.
 
+    A ``<think>`` block that is never closed (a reasoning stream cut off
+    mid-thought) counts too: everything after the open tag is thinking, the
+    same way :func:`stream_filter_thinking` suppresses it live, so reasoning
+    hidden while streaming does not reappear in the final text.
+
     Some reasoning models wrap their chain-of-thought in ``<think>`` tags (or
     emit multiple reasoning blocks); we join every non-empty block so pages can
     show the full reasoning in an expander while keeping the main scenario clean.
@@ -91,16 +96,28 @@ def clean_model_response(
 
     Returns ``(thinking_or_None, cleaned)``.
     """
-    blocks = [
-        block.strip()
-        for block in re.findall(r"<think>(.*?)</think>", text, re.DOTALL)
-        if block.strip()
-    ]
+    raw_blocks: list[str] = []
+    cleaned_parts: list[str] = []
+    pos = 0
+    while True:
+        open_at = text.find(_OPEN_TAG, pos)
+        if open_at == -1:
+            cleaned_parts.append(text[pos:])
+            break
+        cleaned_parts.append(text[pos:open_at])
+        close_at = text.find(_CLOSE_TAG, open_at + len(_OPEN_TAG))
+        if close_at == -1:
+            # Unterminated block: the rest of the reply is reasoning.
+            raw_blocks.append(text[open_at + len(_OPEN_TAG):])
+            break
+        raw_blocks.append(text[open_at + len(_OPEN_TAG):close_at])
+        pos = close_at + len(_CLOSE_TAG)
+    blocks = [block.strip() for block in raw_blocks if block.strip()]
     if blocks:
         thinking = "\n\n".join(blocks)
     else:
         thinking = reasoning.strip() if reasoning and reasoning.strip() else None
-    cleaned = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
+    cleaned = "".join(cleaned_parts).strip()
     outer = _OUTER_FENCE.fullmatch(cleaned)
     if outer and (
         not _FENCE_LINE.search(outer["body"])
