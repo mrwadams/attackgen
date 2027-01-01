@@ -31,9 +31,10 @@ def stream_filter_thinking(deltas: Iterable[str]) -> Iterator[str]:
 
     Holds back up to ``len("</think>")-1`` trailing characters at any time so
     that a tag prefix spanning two chunks doesn't leak before we can decide
-    whether it's the start of a tag. The caller is responsible for capturing
-    the raw stream separately if it needs the unfiltered text (e.g. to run
-    ``clean_model_response`` for the final cleaned + thinking pair).
+    whether it's the start of a tag. :class:`Reasoning` chunks are dropped. The
+    caller is responsible for capturing the raw stream separately if it needs
+    the unfiltered chunks, and runs :func:`clean_stream_response` on them for
+    the final cleaned + thinking pair.
     """
     buf = ""
     inside = False
@@ -113,9 +114,22 @@ def clean_stream_response(chunks: Iterable[str]) -> tuple[str | None, str]:
     """:func:`clean_model_response` for the chunks of ``call_llm_stream``.
 
     Joins the :class:`Reasoning` chunks and the reply chunks separately, so the
-    reply reads exactly as the provider sent it.
+    reply reads exactly as the provider sent it. Reasoning that resumes after
+    reply text starts a new paragraph.
     """
-    chunks = list(chunks)
-    reasoning = "".join(c for c in chunks if isinstance(c, Reasoning))
-    text = "".join(c for c in chunks if not isinstance(c, Reasoning))
-    return clean_model_response(text, reasoning)
+    runs: list[str] = []
+    text: list[str] = []
+    in_reasoning = False
+    for chunk in chunks:
+        if isinstance(chunk, Reasoning):
+            if in_reasoning:
+                runs[-1] += chunk
+            else:
+                runs.append(str(chunk))
+            in_reasoning = True
+        else:
+            text.append(chunk)
+            in_reasoning = False
+    return clean_model_response(
+        "".join(text), "\n\n".join(run.strip() for run in runs if run.strip())
+    )

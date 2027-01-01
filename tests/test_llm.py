@@ -674,7 +674,7 @@ def test_call_llm_stream_handles_interleaved_reasoning_blocks(
     assert "Part 1." in visible and "Part 2." in visible
 
     thinking, cleaned = clean_stream_response(raw_chunks)
-    assert thinking == "plan 1plan 2"
+    assert thinking == "plan 1\n\nplan 2"
     assert cleaned == "Part 1.Part 2."
 
 
@@ -791,7 +791,7 @@ def test_call_llm_stream_reasoning_mid_reply_leaves_markdown_intact(
     assert "".join(stream_filter_thinking(raw_chunks)) == expected
     thinking, cleaned = clean_stream_response(raw_chunks)
     assert cleaned == expected
-    assert thinking == "RC-INTERLEAVEDRC-TABLE"
+    assert thinking == "RC-INTERLEAVED\n\nRC-TABLE"
 
 
 def test_call_llm_stream_prefers_inline_think_over_reasoning_content(
@@ -845,3 +845,25 @@ def test_call_llm_keeps_reasoning_when_content_only_mentions_the_tag(
     )
     assert thinking == "RC"
     assert cleaned == "Models wrap reasoning in a <think> tag."
+
+
+def test_call_llm_keeps_think_tags_in_reasoning_out_of_the_reply(
+    disable_langsmith, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import litellm
+
+    message = SimpleNamespace(
+        content="# Body", reasoning_content="Never emit </think> in the reply."
+    )
+    monkeypatch.setattr(
+        litellm,
+        "completion",
+        lambda **_k: SimpleNamespace(choices=[SimpleNamespace(message=message)]),
+    )
+    config = LLMConfig(provider="OpenAI API", model_name="gpt-5.5", api_key="k")
+
+    thinking, cleaned = clean_model_response(
+        call_llm(config, [{"role": "user", "content": "hi"}])
+    )
+    assert cleaned == "# Body"
+    assert thinking == "Never emit  in the reply."

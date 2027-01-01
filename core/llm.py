@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from collections.abc import Iterator
 
 # Silence LiteLLM's import-time WARNINGs about optional AWS deps (Bedrock /
@@ -279,6 +280,9 @@ def _raw_call(config: LLMConfig, messages: list[dict]) -> str:
     if isinstance(reasoning, str) and reasoning.strip():
         thinking, _ = clean_model_response(content)
         if thinking is None:
+            # Tags inside the reasoning would end the wrapper early and push
+            # the rest of the reasoning into the reply.
+            reasoning = re.sub(r"</?think>", "", reasoning)
             return f"<think>\n{reasoning}\n</think>\n{content}"
     return content
 
