@@ -1,9 +1,10 @@
 """The app's page registry — one place that knows where each page lives.
 
 Streamlit identifies a page by its script path, so any cross-page link needs
-that path as a literal. Keeping the three generation pages and the Assistant in
-one registry means the scenario coordinator can offer "Open in Assistant", the
-Assistant can offer "Back to scenario", and neither has to hard-code the other's
+that path as a literal. Keeping the Welcome page, the three generation pages,
+and the Assistant in one registry means the scenario coordinator can offer
+"Open in Assistant", the Assistant can offer "Back to scenario", shared links
+can point back to Welcome, and none of them has to hard-code another page's
 filename (emoji and all) at the call site.
 
 ``page_id`` is the same identifier the scenario coordinator namespaces its
@@ -26,6 +27,14 @@ class PageInfo:
     icon: str
     description: str
 
+
+WELCOME_PAGE = PageInfo(
+    page_id="welcome",
+    path="00_👋_Welcome.py",
+    label="Welcome",
+    icon="👋",
+    description="Configure setup and pick a scenario type to get started.",
+)
 
 THREAT_GROUP_PAGE = PageInfo(
     page_id="threat_group",
