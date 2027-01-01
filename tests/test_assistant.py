@@ -42,6 +42,7 @@ from core.assistant import (
     run_apply,
     scenario_handoff,
     stream_assistant_reply,
+    TRUNCATION_MARKER,
     trim_chat_history,
 )
 from core.detections import DefenseCompanion
@@ -583,19 +584,35 @@ class TestNativeMultiTurnAndHistoryBudget:
         assert f"Turn {MAX_HISTORY_MESSAGES - 1}" in prior[-2]["content"]
         assert "Turn 0 " not in "\n".join(m["content"] for m in prior)
 
-    def test_conversation_chat_history_respects_rolling_budget(
+    def test_conversation_chat_history_for_apply_is_not_trimmed(
         self, fake_session_state
     ) -> None:
         _handoff(fake_session_state)
         conversation = Conversation(scenario_handoff(), Target.SCENARIO)
-        for i in range(1, 5):
+        conversation.append("user", "Turn 0: change the industry to healthcare")
+        conversation.append("assistant", "r" * (MAX_HISTORY_CHARS + 1))
+        for i in range(1, MAX_HISTORY_MESSAGES):
             conversation.append("user", f"Turn {i}")
             conversation.append("assistant", f"Reply {i}")
 
-        transcript = conversation.chat_history(max_messages=2)
-        assert "Turn 4" in transcript and "Reply 4" in transcript
-        assert "Turn 1" not in transcript
+        transcript = conversation.chat_history()
+        assert "Turn 0: change the industry to healthcare" in transcript
+        assert f"Reply {MAX_HISTORY_MESSAGES - 1}" in transcript
         assert Target.SCENARIO.greeting not in transcript
+
+    def test_newest_exchange_survives_a_reply_over_the_char_budget(self) -> None:
+        history = [
+            {"role": "user", "content": "Older turn"},
+            {"role": "assistant", "content": "Older reply"},
+            {"role": "user", "content": "Restate the full scenario"},
+            {"role": "assistant", "content": "s" * 500},
+        ]
+
+        trimmed = trim_chat_history(history, max_messages=20, max_chars=200)
+        assert [m["role"] for m in trimmed] == ["user", "assistant"]
+        assert trimmed[0]["content"] == "Restate the full scenario"
+        assert trimmed[1]["content"].endswith(TRUNCATION_MARKER)
+        assert sum(len(m["content"]) for m in trimmed) <= 200
 
 
 # --- Apply: rewriting the downloadable artifact from the chat (issue #58) ----

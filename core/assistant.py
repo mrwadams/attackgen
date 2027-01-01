@@ -257,16 +257,13 @@ class Conversation:
         """Every turn so far, starting with the greeting."""
         return list(self._messages)
 
-    def chat_history(
-        self,
-        *,
-        max_messages: int = MAX_HISTORY_MESSAGES,
-        max_chars: int = MAX_HISTORY_CHARS,
-    ) -> str:
-        """The turns so far, trimmed and formatted as a transcript for Apply."""
-        return format_chat_history(
-            self._messages, max_messages=max_messages, max_chars=max_chars
-        )
+    def chat_history(self) -> str:
+        """Every turn so far, formatted as the transcript Apply revises from.
+
+        Untrimmed: Apply rewrites the downloadable artifact from the whole
+        conversation, so a change requested early in a long chat still lands.
+        """
+        return format_chat_history(self._messages)
 
     def append(self, role: str, content: str) -> None:
         """Add one turn to this conversation."""
@@ -277,26 +274,16 @@ class Conversation:
         self._messages[:] = self._seed()
 
 
-def trim_chat_history(
-    messages: Sequence[dict[str, str]],
-    *,
-    max_messages: int = MAX_HISTORY_MESSAGES,
-    max_chars: int = MAX_HISTORY_CHARS,
-) -> list[dict[str, str]]:
-    """Normalize and trim prior chat turns to fit the rolling history budget.
+TRUNCATION_MARKER = "\n\n[…truncated]"
 
-    - Keeps only non-empty ``user`` and ``assistant`` turns.
-    - Merges consecutive same-role messages (such as an assistant reply
-      followed by an Apply summary note) so provider role-alternation rules
-      hold.
-    - Trims oldest turns beyond ``max_messages`` or ``max_chars``.
-    - Strips leading ``assistant`` messages (such as the UI greeting or an
-      orphaned reply after trimming) so the history always starts on a ``user``
-      boundary.
+
+def _normalize_turns(messages: Sequence[dict[str, str]]) -> list[dict[str, str]]:
+    """Keep non-empty user/assistant turns, merged so roles alternate from a user turn.
+
+    Consecutive same-role messages (such as an assistant reply followed by an
+    Apply summary note) are merged, and leading ``assistant`` messages (such as
+    the UI greeting) are dropped.
     """
-    if max_messages <= 0 or max_chars <= 0:
-        return []
-
     normalized: list[dict[str, str]] = []
     for message in messages:
         role = message.get("role")
@@ -313,6 +300,47 @@ def trim_chat_history(
 
     while normalized and normalized[0]["role"] != "user":
         normalized.pop(0)
+    return normalized
+
+
+def _newest_exchange(
+    normalized: list[dict[str, str]], max_chars: int
+) -> list[dict[str, str]]:
+    """The last user turn and its reply, each cut to share ``max_chars``."""
+    starts = [i for i, m in enumerate(normalized) if m["role"] == "user"]
+    if not starts:
+        return []
+    exchange = normalized[starts[-1]:]
+    share = max_chars // len(exchange)
+    return [
+        m
+        if len(m["content"]) <= share
+        else {
+            "role": m["role"],
+            "content": m["content"][: max(share - len(TRUNCATION_MARKER), 0)]
+            + TRUNCATION_MARKER,
+        }
+        for m in exchange
+    ]
+
+
+def trim_chat_history(
+    messages: Sequence[dict[str, str]],
+    *,
+    max_messages: int = MAX_HISTORY_MESSAGES,
+    max_chars: int = MAX_HISTORY_CHARS,
+) -> list[dict[str, str]]:
+    """Normalize and trim prior chat turns to fit the rolling history budget.
+
+    Drops the oldest turns beyond ``max_messages`` or ``max_chars`` and keeps
+    the history starting on a ``user`` turn. The newest exchange is always
+    kept, truncated when it alone exceeds ``max_chars``, so one long reply
+    never leaves the next turn without the context it refers to.
+    """
+    if max_messages <= 0 or max_chars <= 0:
+        return []
+
+    normalized = _normalize_turns(messages)
 
     kept: list[dict[str, str]] = []
     total_chars = 0
@@ -328,20 +356,14 @@ def trim_chat_history(
     kept.reverse()
     while kept and kept[0]["role"] != "user":
         kept.pop(0)
+    if not kept:
+        return _newest_exchange(normalized, max_chars)
     return kept
 
 
-def format_chat_history(
-    messages: Sequence[dict[str, str]],
-    *,
-    max_messages: int = MAX_HISTORY_MESSAGES,
-    max_chars: int = MAX_HISTORY_CHARS,
-) -> str:
-    """Format trimmed conversation turns as a plain-text transcript for Apply."""
-    trimmed = trim_chat_history(
-        messages, max_messages=max_messages, max_chars=max_chars
-    )
-    return "\n".join(f"{m['role']}: {m['content']}" for m in trimmed)
+def format_chat_history(messages: Sequence[dict[str, str]]) -> str:
+    """Format every conversation turn as a plain-text transcript for Apply."""
+    return "\n".join(f"{m['role']}: {m['content']}" for m in _normalize_turns(messages))
 
 
 def _build_assistant_system_prompt(
