@@ -36,6 +36,7 @@ from core.result import HANDOFF_KEY, Result, Results
 from core.scenario_page import (
     BASE_PHASE,
     _SCRIPT_CONTROL,
+    _retry_narrative,
     _stream_on_worker,
     _unique_filenames,
     run_scenario_page,
@@ -1199,6 +1200,74 @@ def test_narrative_retry_reruns_only_the_narrative_and_merges_it(
     assert _result(fake_session_state).filename == md_name
 
     # No degraded state left behind, so no notice on the next rerun.
+    assert "threat_group_generation_status" not in fake_session_state
+    assert stub_streamlit["warnings"] == []
+
+
+def test_narrative_retry_waits_for_setup_to_be_complete(
+    stub_streamlit,
+    fake_session_state,
+    controllable_stream,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Retrying the narrative runs on the model selected now, so it needs Setup
+    to be complete. While Setup has blockers, the click warns, makes no model
+    call, and leaves the base result and retry control intact; once Setup is
+    complete again, retrying proceeds normally."""
+    _generate_with_narrative(
+        stub_streamlit,
+        fake_session_state,
+        controllable_stream,
+        [RuntimeError("upstream 503")],
+    )
+    assert len(controllable_stream.calls) == 2
+
+    retry_calls: list[str] = []
+
+    def _spy_retry_narrative(*, keys, trace_name):
+        retry_calls.append(trace_name)
+        return _retry_narrative(keys=keys, trace_name=trace_name)
+
+    monkeypatch.setattr("core.scenario_page._retry_narrative", _spy_retry_narrative)
+
+    _click(stub_streamlit, "threat_group_retry_narrative")
+    stub_streamlit["button_returns"] = False
+    stub_streamlit["buttons"].clear()
+    stub_streamlit["warnings"].clear()
+
+    # Anthropic API has no key in _setup_state's env -> setup.blockers is non-empty.
+    _run_page(
+        setup=_setup_state(
+            chosen_model_provider="Anthropic API",
+            llm_model_name="claude-haiku-4-5-20251001",
+        )
+    )
+
+    assert retry_calls == []
+    assert len(controllable_stream.calls) == 2
+    assert any(
+        "Retry needs the Setup requirements above" in w and "Nothing was retried" in w
+        for w in stub_streamlit["warnings"]
+    )
+    assert _result(fake_session_state).text == "# Base scenario"
+    assert _result(fake_session_state).defense.narrative_md is None
+    assert fake_session_state["threat_group_generation_status"]["phase"] == "narrative"
+    assert any(
+        b.get("key") == "threat_group_retry_narrative" for b in stub_streamlit["buttons"]
+    )
+
+    # Once Setup is complete again, clicking Retry purple-team narrative runs it.
+    _click(stub_streamlit, "threat_group_retry_narrative")
+    stub_streamlit["buttons"].clear()
+    stub_streamlit["warnings"].clear()
+    controllable_stream.scripts = [[], [], ["## Defender walkthrough"]]
+
+    _run_page(requirements=_NOT_READY, setup=_setup_state())
+
+    assert retry_calls == ["Threat Group Scenario"]
+    assert len(controllable_stream.calls) == 3
+    assert _is_narrative_call(controllable_stream.calls[2])
+    assert _result(fake_session_state).defense.narrative_md == "## Defender walkthrough"
     assert "threat_group_generation_status" not in fake_session_state
     assert stub_streamlit["warnings"] == []
 
