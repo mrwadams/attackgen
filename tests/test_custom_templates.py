@@ -103,3 +103,11 @@ def test_module_is_streamlit_free():
         if isinstance(node, ast.ImportFrom) and node.module
     }
     assert "streamlit" not in imported
+
+
+def test_atlas_templates_drop_ids_removed_in_2026_12():
+    templates = ct.INCIDENT_RESPONSE_TEMPLATES["ATLAS"]
+    labels = [label for labels in templates.values() for label in labels]
+    assert not [label for label in labels if "(AML.T0019)" in label or "(AML.T0058)" in label]
+    assert "Datasets (AML.T0115.000)" in templates["Data Poisoning Attack"]
+    assert "Models (AML.T0115.001)" in templates["AI Supply Chain Attack"]

@@ -1,27 +1,36 @@
 #!/usr/bin/env python3
 """
-Script to generate atlas-case-studies.json from ATLAS.yaml
+Script to generate atlas-case-studies.json from the ATLAS v6 YAML
 
-Downloads the latest ATLAS.yaml from the mitre-atlas/atlas-data repository
-and converts case studies to a JSON format compatible with AttackGen's
-existing groups.json structure.
+Downloads the ATLAS release pinned by ATLAS_VERSION from the
+mitre-atlas/atlas-data repository and converts case studies to a JSON format
+compatible with AttackGen's existing groups.json structure.
 
-Run this periodically to update case study data.
+The v6 format keys case studies by ID and stores each study's procedure as
+``employs`` relationships (with ``tactic`` and ``step-id``). The older
+``dist/ATLAS.yaml`` is deprecated upstream and no longer updated.
+
+To refresh, bump ATLAS_VERSION and re-run.
 """
 
 import json
+from collections import Counter
 import yaml
 import urllib.request
 import sys
 from pathlib import Path
 
-ATLAS_YAML_URL = "https://raw.githubusercontent.com/mitre-atlas/atlas-data/main/dist/ATLAS.yaml"
+ATLAS_VERSION = "2026.12"
+ATLAS_YAML_URL = (
+    "https://raw.githubusercontent.com/mitre-atlas/atlas-data/"
+    f"v{ATLAS_VERSION}/dist/v6/ATLAS-{ATLAS_VERSION}.yaml"
+)
 OUTPUT_FILE = Path(__file__).parent.parent / "data" / "atlas-case-studies.json"
 
 
 def fetch_atlas_yaml() -> dict:
-    """Fetch ATLAS.yaml from GitHub"""
-    print(f"Fetching ATLAS.yaml from {ATLAS_YAML_URL}...")
+    """Fetch the ATLAS v6 YAML from GitHub"""
+    print(f"Fetching ATLAS YAML from {ATLAS_YAML_URL}...")
     # nosec B310 - ATLAS_YAML_URL is a hardcoded https:// constant defined above
     # and takes no caller input, so there is no scheme or destination to control.
     with urllib.request.urlopen(ATLAS_YAML_URL) as response:  # nosec B310
@@ -42,20 +51,24 @@ def convert_case_studies(atlas_data: dict) -> list:
         "target": "...",
         "actor": "...",
         "summary": "...",
-        "case_study_type": "incident|exercise"
+        "case_study_type": "incident|exercise|research"
     }
     """
     case_studies = []
 
-    for cs in atlas_data.get("case-studies", []):
-        cs_id = cs.get("id", "")
+    relationships = atlas_data.get("relationships", {})
 
-        # Convert procedure steps
+    for cs_id, cs in atlas_data.get("case-studies", {}).items():
+        # Convert procedure steps, in step-id order (S00, S01, ...)
+        steps = sorted(
+            relationships.get(cs_id, {}).get("employs", []),
+            key=lambda step: step.get("step-id", ""),
+        )
         procedure = []
-        for step in cs.get("procedure", []):
+        for step in steps:
             procedure.append({
                 "tactic": step.get("tactic", ""),
-                "technique": step.get("technique", ""),
+                "technique": step.get("target", ""),
                 "description": step.get("description", "")
             })
 
@@ -66,8 +79,8 @@ def convert_case_studies(atlas_data: dict) -> list:
             "procedure": procedure,
             "target": cs.get("target", ""),
             "actor": cs.get("actor", "Unknown"),
-            "summary": cs.get("summary", ""),
-            "case_study_type": cs.get("case-study-type", "incident")
+            "summary": cs.get("description", ""),
+            "case_study_type": cs.get("type", "Incident").lower()
         }
         case_studies.append(case_study)
 
@@ -79,7 +92,7 @@ def convert_case_studies(atlas_data: dict) -> list:
 
 def main():
     try:
-        # Fetch and parse ATLAS.yaml
+        # Fetch and parse the ATLAS YAML
         atlas_data = fetch_atlas_yaml()
 
         # Convert case studies
@@ -95,10 +108,8 @@ def main():
         print(f"Generated {len(case_studies)} case studies to {OUTPUT_FILE}")
 
         # Print summary
-        incident_count = sum(1 for cs in case_studies if cs["case_study_type"] == "incident")
-        exercise_count = len(case_studies) - incident_count
-        print(f"  - Incidents: {incident_count}")
-        print(f"  - Exercises: {exercise_count}")
+        for case_study_type, count in sorted(Counter(cs["case_study_type"] for cs in case_studies).items()):
+            print(f"  - {case_study_type.capitalize()}: {count}")
 
         return 0
 

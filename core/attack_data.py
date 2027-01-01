@@ -43,10 +43,11 @@ _DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 # ATLAS kill-chain phase order. Enterprise and ICS read theirs from the bundle
 # (see ``_tactic_names``).
 PHASE_ORDER_ATLAS = [
-    "Reconnaissance", "Resource Development", "Initial Access", "AI Model Access",
-    "Execution", "Persistence", "Privilege Escalation", "Defense Evasion",
+    "Reconnaissance", "Resource Development", "AI Attack Adaptation",
+    "Initial Access", "AI Model Access", "Execution", "Persistence",
+    "Privilege Escalation", "Stealth", "Defense Impairment",
     "Credential Access", "Discovery", "Lateral Movement", "Collection",
-    "AI Attack Staging", "Command and Control", "Exfiltration", "Impact",
+    "Command and Control", "Exfiltration", "Impact",
 ]
 
 
