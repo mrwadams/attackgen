@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from collections.abc import Iterator
 
 # Silence LiteLLM's import-time WARNINGs about optional AWS deps (Bedrock /
@@ -40,6 +41,7 @@ from core.models import (  # noqa: E402
     get_model,
     get_provider,
 )
+from core.response import Reasoning, clean_model_response  # noqa: E402
 from core.schemas import LLMConfig  # noqa: E402
 
 # Suppress LiteLLM's verbose logging
@@ -270,7 +272,19 @@ def _raw_call(config: LLMConfig, messages: list[dict]) -> str:
     if not choices:
         return ""
     message = getattr(choices[0], "message", None)
-    return (getattr(message, "content", None) or "") if message is not None else ""
+    if message is None:
+        return ""
+    raw_content = getattr(message, "content", None)
+    content = raw_content if isinstance(raw_content, str) else ""
+    reasoning = getattr(message, "reasoning_content", None)
+    if isinstance(reasoning, str) and reasoning.strip():
+        thinking, _ = clean_model_response(content)
+        if thinking is None:
+            # Tags inside the reasoning would end the wrapper early and push
+            # the rest of the reasoning into the reply.
+            reasoning = re.sub(r"</?think>", "", reasoning)
+            return f"<think>\n{reasoning}\n</think>\n{content}"
+    return content
 
 
 def _raw_stream(config: LLMConfig, messages: list[dict]) -> Iterator[str]:
@@ -282,8 +296,13 @@ def _raw_stream(config: LLMConfig, messages: list[dict]) -> Iterator[str]:
             if not choices:
                 continue
             delta = getattr(choices[0], "delta", None)
-            content = getattr(delta, "content", None) if delta is not None else None
-            if content:
+            if delta is None:
+                continue
+            reasoning = getattr(delta, "reasoning_content", None)
+            if isinstance(reasoning, str) and reasoning:
+                yield Reasoning(reasoning)
+            content = getattr(delta, "content", None)
+            if isinstance(content, str) and content:
                 yield content
     finally:
         close = getattr(stream, "close", None)
@@ -294,9 +313,13 @@ def _raw_stream(config: LLMConfig, messages: list[dict]) -> Iterator[str]:
 def call_llm(config: LLMConfig, messages: list[dict]) -> str:
     """Generate a single text response from any supported provider.
 
-    Returns the assistant's content as a plain string. Raises on transport
-    errors after LiteLLM has exhausted its retries — callers handle that with
-    a try/except + st.error, the same pattern the old per-provider wrappers used.
+    Returns the assistant's content as a plain string. When a provider returns
+    reasoning via LiteLLM's normalised ``message.reasoning_content`` (and the
+    content holds no non-empty inline ``<think>`` block), it is prepended
+    in a ``<think>...</think>`` block so :func:`core.response.clean_model_response`
+    surfaces it uniformly. Raises on transport errors after LiteLLM has
+    exhausted its retries — callers handle that with a try/except + st.error,
+    the same pattern the old per-provider wrappers used.
     """
     client = _get_langsmith_client()
     if client is not None and traceable is not None:
@@ -319,9 +342,13 @@ def call_llm(config: LLMConfig, messages: list[dict]) -> str:
 def call_llm_stream(config: LLMConfig, messages: list[dict]) -> Iterator[str]:
     """Stream text deltas from any supported provider.
 
-    Yields raw assistant content as it arrives. The run_id is published into
-    session_state at the start so the LangSmith feedback widget can pick it
-    up even if the user clicks thumbs-up mid-stream.
+    Yields raw assistant content as it arrives. Reasoning that a provider
+    reports via LiteLLM's normalised ``delta.reasoning_content`` is yielded as
+    :class:`core.response.Reasoning` chunks, so
+    :func:`core.response.stream_filter_thinking` suppresses it live and
+    :func:`core.response.clean_stream_response` extracts it afterwards. The run_id is published into session_state at the start so
+    the LangSmith feedback widget can pick it up even if the user clicks
+    thumbs-up mid-stream.
     """
     client = _get_langsmith_client()
     if client is not None and traceable is not None:

@@ -15,18 +15,32 @@ _FENCE_LINE = re.compile(r"^\s*```", re.MULTILINE)
 _MARKDOWN_OPENER = re.compile(r"^\s*```(markdown|md)[ \t]*$", re.MULTILINE | re.IGNORECASE)
 
 
+class Reasoning(str):
+    """A streamed reasoning delta, kept apart from the reply text.
+
+    ``core.llm.call_llm_stream`` yields LiteLLM's ``delta.reasoning_content`` as
+    this type rather than wrapping it in ``<think>`` text, so reasoning that
+    resumes mid-reply never splits a heading or table row.
+    :func:`stream_filter_thinking` drops it and :func:`clean_stream_response`
+    collects it.
+    """
+
+
 def stream_filter_thinking(deltas: Iterable[str]) -> Iterator[str]:
     """Yield text deltas with ``<think>...</think>`` regions suppressed.
 
     Holds back up to ``len("</think>")-1`` trailing characters at any time so
     that a tag prefix spanning two chunks doesn't leak before we can decide
-    whether it's the start of a tag. The caller is responsible for capturing
-    the raw stream separately if it needs the unfiltered text (e.g. to run
-    ``clean_model_response`` for the final cleaned + thinking pair).
+    whether it's the start of a tag. :class:`Reasoning` chunks are dropped. The
+    caller is responsible for capturing the raw stream separately if it needs
+    the unfiltered chunks, and runs :func:`clean_stream_response` on them for
+    the final cleaned + thinking pair.
     """
     buf = ""
     inside = False
     for delta in deltas:
+        if isinstance(delta, Reasoning):
+            continue
         buf += delta
         while True:
             if inside:
@@ -54,12 +68,14 @@ def stream_filter_thinking(deltas: Iterable[str]) -> Iterator[str]:
         yield buf
 
 
-def clean_model_response(text: str) -> tuple[str | None, str]:
-    """Pull out ``<think>...</think>`` reasoning and strip an outer Markdown fence.
+def clean_model_response(
+    text: str, reasoning: str | None = None
+) -> tuple[str | None, str]:
+    """Pull out all ``<think>...</think>`` reasoning blocks and strip an outer Markdown fence.
 
-    Some reasoning models wrap their chain-of-thought in ``<think>`` tags; we
-    surface that separately so pages can show it in an expander while keeping
-    the main scenario clean.
+    Some reasoning models wrap their chain-of-thought in ``<think>`` tags (or
+    emit multiple reasoning blocks); we join every non-empty block so pages can
+    show the full reasoning in an expander while keeping the main scenario clean.
 
     A fence is removed only when it wraps the whole reply. A ```` ```markdown ````
     or ```` ```md ```` wrapper is removed, keeping any code blocks inside it,
@@ -69,10 +85,21 @@ def clean_model_response(text: str) -> tuple[str | None, str]:
     ```` ```powershell ````, is a deliberate code block and stays. Fences inside
     the text are never touched.
 
+    ``reasoning`` is a provider's separately reported reasoning. It is used
+    only when ``text`` holds no non-empty ``<think>`` block, so a provider that
+    sends both is not shown the same reasoning twice.
+
     Returns ``(thinking_or_None, cleaned)``.
     """
-    match = re.search(r"<think>(.*?)</think>", text, re.DOTALL)
-    thinking = match.group(1).strip() if match else None
+    blocks = [
+        block.strip()
+        for block in re.findall(r"<think>(.*?)</think>", text, re.DOTALL)
+        if block.strip()
+    ]
+    if blocks:
+        thinking = "\n\n".join(blocks)
+    else:
+        thinking = reasoning.strip() if reasoning and reasoning.strip() else None
     cleaned = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
     outer = _OUTER_FENCE.fullmatch(cleaned)
     if outer and (
@@ -81,3 +108,28 @@ def clean_model_response(text: str) -> tuple[str | None, str]:
     ):
         cleaned = outer["body"].strip()
     return thinking, cleaned
+
+
+def clean_stream_response(chunks: Iterable[str]) -> tuple[str | None, str]:
+    """:func:`clean_model_response` for the chunks of ``call_llm_stream``.
+
+    Joins the :class:`Reasoning` chunks and the reply chunks separately, so the
+    reply reads exactly as the provider sent it. Reasoning that resumes after
+    reply text starts a new paragraph.
+    """
+    runs: list[str] = []
+    text: list[str] = []
+    in_reasoning = False
+    for chunk in chunks:
+        if isinstance(chunk, Reasoning):
+            if in_reasoning:
+                runs[-1] += chunk
+            else:
+                runs.append(str(chunk))
+            in_reasoning = True
+        else:
+            text.append(chunk)
+            in_reasoning = False
+    return clean_model_response(
+        "".join(text), "\n\n".join(run.strip() for run in runs if run.strip())
+    )

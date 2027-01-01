@@ -24,7 +24,11 @@ from typing import Any
 import streamlit as st
 
 from core.llm import call_llm, call_llm_stream
-from core.response import clean_model_response, stream_filter_thinking
+from core.response import (
+    clean_model_response,
+    clean_stream_response,
+    stream_filter_thinking,
+)
 from core.routes import ASSISTANT_PAGE, SCENARIO_PAGES, PageInfo, page_info
 from core.result import Result, Results
 from core.schemas import LLMConfig
@@ -478,7 +482,7 @@ def stream_assistant_reply(
         )
         return
 
-    thinking, cleaned = clean_model_response("".join(raw_chunks))
+    thinking, cleaned = clean_stream_response(raw_chunks)
     if thinking:
         with st.expander("View Model's Reasoning"):
             st.markdown(thinking)

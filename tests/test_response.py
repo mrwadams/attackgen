@@ -97,6 +97,33 @@ def test_returns_empty_cleaned_for_only_think_block() -> None:
     assert cleaned == ""
 
 
+def test_extracts_all_multiple_think_blocks() -> None:
+    text = (
+        "<think>first thought</think>\n\n# Scenario\n\n"
+        "<think>\n  second thought\n</think>\n\nBody.\n"
+        "<think>third thought</think>"
+    )
+    thinking, cleaned = clean_model_response(text)
+    assert thinking == "first thought\n\nsecond thought\n\nthird thought"
+    assert cleaned == "# Scenario\n\n\n\nBody."
+    assert "<think>" not in cleaned
+    assert "</think>" not in cleaned
+
+
+def test_returns_none_for_empty_or_whitespace_think_blocks() -> None:
+    text = "<think></think>\n<think>   \n\t </think>\n# Scenario"
+    thinking, cleaned = clean_model_response(text)
+    assert thinking is None
+    assert cleaned == "# Scenario"
+
+
+def test_ignores_empty_think_blocks_when_joining_non_empty_ones() -> None:
+    text = "<think>   </think>Intro<think>real thought</think><think></think> end"
+    thinking, cleaned = clean_model_response(text)
+    assert thinking == "real thought"
+    assert cleaned == "Intro end"
+
+
 # ---------------------------------------------------------------------------
 # stream_filter_thinking — the streaming counterpart that suppresses
 # <think>...</think> regions across chunk boundaries.
