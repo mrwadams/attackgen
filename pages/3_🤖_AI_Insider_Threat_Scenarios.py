@@ -37,6 +37,7 @@ from core.request import (
 )
 from core.scenario_page import run_scenario_page
 from core.sidebar import render_setup_sidebar
+from core.state import keep_input, restore_input
 from core.styles import back_link, inject_emoji_fonts, page_heading
 from data.ai_insider_threats import (
     AGENT_CAPABILITIES,
@@ -92,6 +93,7 @@ st.markdown(
 st.markdown("---")
 
 # --- Optional template selection ---
+restore_input("ai_insider_template", "")
 with st.expander("Use a Template (Optional)"):
     st.markdown(
         "Pre-populates the selections below, which you can then adjust. Templates "
@@ -101,20 +103,22 @@ with st.expander("Use a Template (Optional)"):
         "Select a template",
         options=[""] + list(AI_INSIDER_TEMPLATES.keys()),
         format_func=lambda x: "Select a template" if x == "" else x,
+        key="ai_insider_template",
     )
-    if selected_template:
-        template = resolve_template(selected_template)
+    keep_input("ai_insider_template")
+    template = resolve_template(selected_template) if selected_template else None
+    # Only a newly picked template fills the form, so later edits are kept.
+    newly_picked = (
+        st.session_state.get("ai_insider_applied_template", "") != selected_template
+    )
+    st.session_state["ai_insider_applied_template"] = selected_template
+    if template and newly_picked:
         st.session_state['ai_insider_archetype'] = template['archetype']
         st.session_state['ai_insider_categories'] = template['categories']
         st.session_state['ai_insider_stride'] = [
             opt for opt in stride_options() if stride_code_from_option(opt) in template['stride']
         ]
         st.session_state['ai_insider_seed'] = template['brief']
-        st.session_state['ai_insider_required_decisions'] = template['required_decisions']
-    else:
-        # Clearing the template drops its forced decisions — unlike the other
-        # selections, they have no widget the user could edit them back out of.
-        st.session_state['ai_insider_required_decisions'] = []
 
 st.markdown("")
 
@@ -125,13 +129,13 @@ st.markdown(
     "determinant of its threat surface."
 )
 archetype_names = list(DEPLOYMENT_ARCHETYPES.keys())
-default_archetype = st.session_state.get('ai_insider_archetype', archetype_names[2])
+restore_input("ai_insider_archetype", archetype_names[2])
 selected_archetype = st.selectbox(
     "Select the agent's deployment archetype (autonomy level):",
     options=archetype_names,
-    index=archetype_names.index(default_archetype) if default_archetype in archetype_names else 2,
+    key="ai_insider_archetype",
 )
-st.session_state['ai_insider_archetype'] = selected_archetype
+keep_input("ai_insider_archetype")
 _archetype = DEPLOYMENT_ARCHETYPES[selected_archetype]
 st.info(
     f"**{_archetype['threat_level']} threat.** {_archetype['description']}\n\n"
@@ -143,12 +147,13 @@ st.info(
 # --- Threat categories ---
 st.markdown("### 2. Threat Categories (required)")
 st.markdown("The insider threat categories the scenario should focus on.")
+restore_input("ai_insider_categories", [])
 selected_categories = st.multiselect(
     "Select threat categories:",
     options=list(THREAT_CATEGORIES.keys()),
-    default=st.session_state.get('ai_insider_categories', []),
+    key="ai_insider_categories",
 )
-st.session_state['ai_insider_categories'] = selected_categories
+keep_input("ai_insider_categories")
 
 # --- STRIDE threats ---
 st.markdown("### 3. Specific STRIDE Threats (Optional)")
@@ -156,12 +161,13 @@ st.markdown(
     "Narrows the scenario to specific STRIDE threats. Left empty, the threats "
     "associated with your categories are used."
 )
+restore_input("ai_insider_stride", [])
 selected_stride_options = st.multiselect(
     "Select STRIDE threats:",
     options=stride_options(),
-    default=st.session_state.get('ai_insider_stride', []),
+    key="ai_insider_stride",
 )
-st.session_state['ai_insider_stride'] = selected_stride_options
+keep_input("ai_insider_stride")
 selected_stride = [stride_code_from_option(opt) for opt in selected_stride_options]
 # Left empty, build_ai_insider_messages derives STRIDE codes from
 # selected_categories itself — shared with the MCP server.
@@ -169,11 +175,13 @@ selected_stride = [stride_code_from_option(opt) for opt in selected_stride_optio
 # --- Agent capabilities ---
 st.markdown("### 4. Frontier Agent Capabilities (Optional)")
 st.markdown("Highlight the agent capabilities that make this a credible insider threat.")
+restore_input("ai_insider_capabilities", list(AGENT_CAPABILITIES.keys()))
 selected_capabilities = st.multiselect(
     "Select agent capabilities:",
     options=list(AGENT_CAPABILITIES.keys()),
-    default=list(AGENT_CAPABILITIES.keys()),
+    key="ai_insider_capabilities",
 )
+keep_input("ai_insider_capabilities")
 
 # --- Scenario seed ---
 st.markdown("### 5. Scenario Seed (Optional)")
@@ -182,20 +190,21 @@ st.markdown(
     "and who is affected. Left empty, the model invents a premise from your "
     "selections, so each run gives a fresh exercise."
 )
+restore_input("ai_insider_seed", "")
 scenario_seed = st.text_area(
     "Scenario seed:",
-    value=st.session_state.get('ai_insider_seed', ''),
+    key="ai_insider_seed",
     height=200,
     placeholder=(
         "e.g. An overnight evaluation run the team believed was network-isolated, where the "
         "agent's activity reaches a partner's production systems."
     ),
 )
-st.session_state['ai_insider_seed'] = scenario_seed
+keep_input("ai_insider_seed")
 
 # Decisions the exercise must force. Supplied by a template only — there is no
-# widget for these, so they persist until another template is chosen.
-required_decisions = st.session_state.get('ai_insider_required_decisions', [])
+# widget for these, so they last as long as the template is selected.
+required_decisions = template['required_decisions'] if template else []
 if required_decisions:
     st.caption(
         "This template also requires the exercise to force decisions on: "

@@ -23,6 +23,7 @@ from core.request import (
 )
 from core.scenario_page import run_scenario_page
 from core.sidebar import render_setup_sidebar
+from core.state import keep_input, restore_input
 from core.styles import back_link, inject_emoji_fonts, page_heading
 
 logger = logging.getLogger(__name__)
@@ -123,14 +124,15 @@ def _modifiers():
     render_defense_narrative_toggle("custom")
 
 
-def template_selection(template, current_matrix):
+def template_selection(template, current_matrix, apply):
+    """Fill the picker from ``template`` when ``apply``, and name what it left out."""
     try:
         kept, dropped = resolve_incident_template(current_matrix, template)
     except Exception as e:
         st.error(f"An error occurred in template_selection: {str(e)}")
         return
-    st.session_state['selected_techniques'] = kept
-    st.session_state['selected_techniques_matrix'] = current_matrix
+    if apply:
+        st.session_state[techniques_key] = kept
     if dropped:
         st.warning(
             f"The {template} template left out techniques that are not active in the {current_matrix} "
@@ -147,14 +149,27 @@ st.markdown(f"### Select {matrix_info.framework} Techniques")
 if techniques_load_error is not None:
     st.error(f"Could not load the {matrix} techniques: {techniques_load_error}")
 
+# Keyed by matrix: templates and techniques belong to the matrix they were
+# picked on, and are not options on another.
+template_key = f"custom_template_{matrix}"
+techniques_key = f"custom_techniques_{matrix}"
+applied_template_key = f"custom_applied_template_{matrix}"
+restore_input(template_key, "")
+restore_input(techniques_key, [])
+
 with st.expander("Use a Template (Optional)"):
     selected_template = st.selectbox(
         "Select a template",
         options=[""] + list(INCIDENT_RESPONSE_TEMPLATES[matrix].keys()),
         format_func=lambda x: "Select a template" if x == "" else x,
+        key=template_key,
     )
+    keep_input(template_key)
+    # Only a newly picked template fills the picker, so later edits are kept.
+    newly_picked = st.session_state.get(applied_template_key, "") != selected_template
+    st.session_state[applied_template_key] = selected_template
     if selected_template:
-        template_selection(selected_template, matrix)
+        template_selection(selected_template, matrix, apply=newly_picked)
 
 st.markdown("")
 
@@ -162,16 +177,12 @@ selected_techniques = []
 if techniques_load_error is None:
     technique_options = techniques_df['Display Name'].tolist()
 
-    # A template's techniques belong to the matrix it was picked on. After a
-    # matrix switch they are not options in the new picker, so drop them.
-    if st.session_state.get('selected_techniques_matrix') != matrix:
-        st.session_state['selected_techniques'] = []
-
     selected_techniques = st.multiselect(
         f"Select {matrix_info.framework} Techniques",
         options=technique_options,
-        default=st.session_state.get('selected_techniques', []),
+        key=techniques_key,
     )
+    keep_input(techniques_key)
 
     st.info(
         "📝 Techniques are searchable by either their name or technique ID "

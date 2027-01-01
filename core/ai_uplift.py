@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import streamlit as st
 
+from core.state import keep_input, kept_input, restore_input
+
 # Label and help text for the per-page toggle.
 AI_UPLIFT_LABEL = "🤖 AI-enhanced adversary"
 AI_UPLIFT_HELP = (
@@ -51,11 +53,11 @@ def render_ai_uplift_toggle(page_id: str) -> bool:
     The widget is keyed by ``page_id`` so the two scenario pages keep independent
     toggle state. Returns the current boolean value.
     """
-    return st.toggle(
-        AI_UPLIFT_LABEL,
-        key=f"{page_id}_ai_uplift",
-        help=AI_UPLIFT_HELP,
-    )
+    key = f"{page_id}_ai_uplift"
+    restore_input(key, False)
+    value = st.toggle(AI_UPLIFT_LABEL, key=key, help=AI_UPLIFT_HELP)
+    keep_input(key)
+    return value
 
 
 def is_ai_uplift_on(page_id: str) -> bool:
@@ -65,7 +67,7 @@ def is_ai_uplift_on(page_id: str) -> bool:
     read the value before the widget itself is instantiated further down the
     script. Defaults to ``False`` before the toggle has ever been rendered.
     """
-    return bool(st.session_state.get(f"{page_id}_ai_uplift", False))
+    return bool(kept_input(f"{page_id}_ai_uplift", False))
 
 
 def append_ai_uplift(user_content: str, ai_uplift: bool) -> str:

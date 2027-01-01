@@ -20,6 +20,7 @@ from core.request import (
 )
 from core.scenario_page import run_scenario_page
 from core.sidebar import render_setup_sidebar
+from core.state import keep_input, restore_input
 from core.styles import back_link, inject_emoji_fonts, page_heading
 
 
@@ -128,14 +129,19 @@ select_placeholder = "Select Case Study" if matrix_info.case_studies else "Selec
 group_names = list(groups["group"].unique())
 group_labels = dict(zip(groups["group"], groups["label"]))
 
+# Keyed by matrix: a group picked on one is not an option on another.
+group_key = f"threat_group_entity_{matrix}"
+restore_input(group_key)
 selected_group_alias = st.selectbox(
     f"Select a {entity_label} for the scenario",
     group_names,
     index=None,
+    key=group_key,
     placeholder=select_placeholder,
     format_func=group_labels.__getitem__,
     label_visibility="hidden",
 )
+keep_input(group_key)
 
 kill_chain_string = ""
 techniques_df = pd.DataFrame()
