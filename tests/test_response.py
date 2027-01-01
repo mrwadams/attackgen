@@ -124,6 +124,28 @@ def test_ignores_empty_think_blocks_when_joining_non_empty_ones() -> None:
     assert cleaned == "Intro end"
 
 
+def test_extracts_unterminated_think_block_at_end_of_reply() -> None:
+    # A reasoning stream cut off mid-thought: the streaming filter hides the
+    # block live, so the final cleaned text must not bring it back.
+    thinking, cleaned = clean_model_response("visible<think>secret never closed")
+    assert thinking == "secret never closed"
+    assert cleaned == "visible"
+
+
+def test_returns_empty_cleaned_for_only_unterminated_think_block() -> None:
+    thinking, cleaned = clean_model_response("<think>only reasoning, cut off")
+    assert thinking == "only reasoning, cut off"
+    assert cleaned == ""
+
+
+def test_extracts_closed_and_unterminated_think_blocks_together() -> None:
+    text = "<think>first thought</think># Scenario\n\nBody.<think>second, cut off"
+    thinking, cleaned = clean_model_response(text)
+    assert thinking == "first thought\n\nsecond, cut off"
+    assert cleaned == "# Scenario\n\nBody."
+    assert "<think>" not in cleaned
+
+
 # ---------------------------------------------------------------------------
 # stream_filter_thinking — the streaming counterpart that suppresses
 # <think>...</think> regions across chunk boundaries.
