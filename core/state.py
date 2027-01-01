@@ -95,3 +95,27 @@ def sync_to_query_params() -> None:
             del st.query_params[k]
     for k, v in desired.items():
         st.query_params[k] = v
+
+
+_KEPT_PREFIX = "_kept_"
+
+
+def kept_input(key: str, default: object = None) -> object:
+    """The value of the widget keyed ``key``, also after a visit to another page."""
+    if key in st.session_state:
+        return st.session_state[key]
+    return st.session_state.get(_KEPT_PREFIX + key, default)
+
+
+def restore_input(key: str, default: object = None) -> None:
+    """Seed the widget keyed ``key``. Call before drawing it, without a default.
+
+    Streamlit drops a widget's state when a run ends without drawing it, which
+    happens on every page change. Pair with :func:`keep_input`.
+    """
+    st.session_state[key] = kept_input(key, default)
+
+
+def keep_input(key: str) -> None:
+    """Copy the value of the widget keyed ``key`` to a shadow key that persists."""
+    st.session_state[_KEPT_PREFIX + key] = st.session_state[key]

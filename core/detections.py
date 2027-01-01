@@ -34,6 +34,7 @@ from dataclasses import dataclass, replace
 import streamlit as st
 
 from core import attack_data as ad
+from core.state import keep_input, kept_input, restore_input
 
 # Per-page toggle for the optional LLM narrative pass. The deterministic section
 # is always on (it's free); the narrative costs a second model call, so it's
@@ -50,11 +51,11 @@ DEFENSE_NARRATIVE_HELP = (
 
 def render_defense_narrative_toggle(page_id: str) -> bool:
     """Render the purple-team narrative toggle for a scenario page."""
-    return st.toggle(
-        DEFENSE_NARRATIVE_LABEL,
-        key=f"{page_id}_defense_narrative",
-        help=DEFENSE_NARRATIVE_HELP,
-    )
+    key = f"{page_id}_defense_narrative"
+    restore_input(key, False)
+    value = st.toggle(DEFENSE_NARRATIVE_LABEL, key=key, help=DEFENSE_NARRATIVE_HELP)
+    keep_input(key)
+    return value
 
 
 def is_defense_narrative_on(page_id: str) -> bool:
@@ -64,7 +65,7 @@ def is_defense_narrative_on(page_id: str) -> bool:
     the value at ``run_scenario_page`` call time even though the toggle widget
     is rendered later in the script. Defaults to ``False``.
     """
-    return bool(st.session_state.get(f"{page_id}_defense_narrative", False))
+    return bool(kept_input(f"{page_id}_defense_narrative", False))
 
 
 # ---------------------------------------------------------------------------
