@@ -450,7 +450,8 @@ def resolve_case_study_kill_chain(case_study_name: str) -> KillChain:
     techniques_df = pd.DataFrame(techniques_list)
     phase_dtype = pd.CategoricalDtype(categories=PHASE_ORDER_ATLAS, ordered=True)
     techniques_df["Phase Name"] = techniques_df["Phase Name"].astype(phase_dtype)
-    techniques_df = techniques_df.sort_values("Phase Name")
+    # Stable, so steps sharing a phase keep their procedure order.
+    techniques_df = techniques_df.sort_values("Phase Name", kind="stable")
 
     records = _records(techniques_df)
     return KillChain(
