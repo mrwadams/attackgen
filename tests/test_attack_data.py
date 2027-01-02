@@ -315,6 +315,22 @@ def test_sampling_covers_every_phase_present(fake_enterprise, seed):
 class TestResolveCaseStudyAtlas:
     """ATLAS resolution against the real bundled data (deterministic, no sampling)."""
 
+    def test_phase_order_follows_upstream_matrix(self):
+        # The ATLAS 2026.12 matrix's tactic order.
+        assert ad.PHASE_ORDER_ATLAS == [
+            "Reconnaissance", "Resource Development", "AI Attack Adaptation",
+            "Initial Access", "AI Model Access", "Execution", "Persistence",
+            "Privilege Escalation", "Stealth", "Defense Impairment",
+            "Credential Access", "Discovery", "Lateral Movement", "Collection",
+            "Command and Control", "Exfiltration", "Impact",
+        ]
+
+    def test_phase_order_covers_every_bundled_tactic(self):
+        # A tactic missing here falls outside the CategoricalDtype and its
+        # steps lose their kill-chain position.
+        names = {t["name"] for t in ad.atlas_data().tactics.values()}
+        assert names - set(ad.PHASE_ORDER_ATLAS) == set()
+
     def test_known_case_study_resolves(self):
         studies = ad.list_case_studies()
         assert studies, "expected bundled ATLAS case studies"

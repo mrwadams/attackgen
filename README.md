@@ -270,10 +270,10 @@ If you would like to use LangSmith for debugging, testing, and monitoring of mod
 
 The MITRE ATT&CK (Enterprise + ICS) and ATLAS datasets that AttackGen needs are committed to the repository under `./data/`, so a fresh clone is ready to run with no extra download step. These include `enterprise-attack.json`, `ics-attack.json`, `stix-atlas.json`, `groups.json`, `groups_ics.json`, and `atlas-case-studies.json`.
 
-If you want to refresh them to the latest upstream release, you can re-download the STIX bundles from the [MITRE ATT&CK STIX data repository](https://github.com/mitre-attack/attack-stix-data) (and the [ATLAS data repository](https://github.com/mitre-atlas/atlas-data)) and replace the files in `./data/`. Then:
+If you want to refresh them to the latest upstream release, re-download the ATT&CK STIX bundles from the [MITRE ATT&CK STIX data repository](https://github.com/mitre-attack/attack-stix-data) and replace the files in `./data/`. ATLAS STIX is published as an asset on each [ATLAS data release](https://github.com/mitre-atlas/atlas-data/releases), for example `gh release download v2026.12 -R mitre-atlas/atlas-data -p stix-atlas.json -D data --clobber`. Then:
 
 1. Run `python scripts/generate_groups.py` to rebuild `groups.json` and `groups_ics.json`, so the threat group dropdowns match the new bundles.
-2. Run `python scripts/generate_atlas_case_studies.py` to rewrite `atlas-case-studies.json`. This script needs `PyYAML`, which is in `requirements-dev.txt`.
+2. Bump `ATLAS_VERSION` in `scripts/generate_atlas_case_studies.py` to the same ATLAS release and run it to rewrite `atlas-case-studies.json`. It reads that release's v6 YAML (`dist/v6/ATLAS-<version>.yaml`). This script needs `PyYAML`, which is in `requirements-dev.txt`.
 3. Bump `ATTACK_VERSION` in `core/navigator.py` to match the new ATT&CK release.
 
 ## Running AttackGen
