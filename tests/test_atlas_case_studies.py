@@ -123,3 +123,15 @@ def test_every_case_study_step_resolves_in_shipped_stix(atlas, studies):
         or step["tactic"] not in atlas.tactics
     ]
     assert unresolved == []
+
+
+def test_kill_chain_keeps_procedure_order_within_a_phase(atlas, studies):
+    reordered = []
+    for study in studies:
+        steps = ad.get_techniques_from_case_study_procedure(study["procedure"], atlas)
+        # ``sorted`` is stable: steps sharing a phase stay in procedure order.
+        expected = sorted(steps, key=lambda s: ad.PHASE_ORDER_ATLAS.index(s["Phase Name"]))
+        kill_chain = ad.resolve_case_study_kill_chain(study["group"])
+        if kill_chain.technique_ids != [s["ATT&CK ID"] for s in expected]:
+            reordered.append(study["id"])
+    assert reordered == []
