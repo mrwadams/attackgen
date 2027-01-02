@@ -346,6 +346,32 @@ class TestResolveCaseStudyAtlas:
         kc = ad.resolve_case_study_kill_chain("no-such-case-study-xyz")
         assert kc.techniques == [] and kc.kill_chain_string == ""
 
+    def test_case_study_preserves_procedure_order_within_each_phase(self):
+        atlas = ad.atlas_data()
+        case_studies = json.loads(
+            (Path(ad._DATA_DIR) / "atlas-case-studies.json").read_text(encoding="utf-8")
+        )
+        phase_rank = {phase: idx for idx, phase in enumerate(ad.PHASE_ORDER_ATLAS)}
+        checked = 0
+        for study in case_studies:
+            procedure = study.get("procedure", [])
+            if not isinstance(procedure, list) or not procedure:
+                continue
+            raw = ad.get_techniques_from_case_study_procedure(procedure, atlas)
+            if not raw:
+                continue
+            expected_ids = [
+                t["ATT&CK ID"]
+                for t in sorted(raw, key=lambda t: phase_rank[t["Phase Name"]])
+            ]
+            actual_ids = [
+                t["ATT&CK ID"]
+                for t in ad.resolve_case_study_kill_chain(study["group"]).techniques
+            ]
+            assert actual_ids == expected_ids, f"Reordered steps in {study['group']}"
+            checked += 1
+        assert checked > 0
+
 
 class TestKillChainTechniqueIds:
     def test_technique_ids_derived_from_techniques(self):
