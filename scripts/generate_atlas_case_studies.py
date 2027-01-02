@@ -7,7 +7,8 @@ mitre-atlas/atlas-data repository and converts case studies to a JSON format
 compatible with AttackGen's existing groups.json structure.
 
 The v6 format keys case studies by ID and stores each study's procedure as
-``employs`` relationships (with ``tactic`` and ``step-id``). The older
+``employs`` relationships (with ``tactic`` and ``step-id``) and most actors
+as ``attributed-to`` relationships to entities. The older
 ``dist/ATLAS.yaml`` is deprecated upstream and no longer updated.
 
 To refresh, bump ATLAS_VERSION and re-run.
@@ -57,6 +58,7 @@ def convert_case_studies(atlas_data: dict) -> list:
     case_studies = []
 
     relationships = atlas_data.get("relationships", {})
+    entities = atlas_data.get("entities", {})
 
     for cs_id, cs in atlas_data.get("case-studies", {}).items():
         # Convert procedure steps, in step-id order (S00, S01, ...)
@@ -72,13 +74,20 @@ def convert_case_studies(atlas_data: dict) -> list:
                 "description": step.get("description", "")
             })
 
+        # v6 keeps most actors as attributed-to relationships to entities
+        attributed = [
+            entities.get(rel.get("target"), {}).get("name", "")
+            for rel in relationships.get(cs_id, {}).get("attributed-to", [])
+        ]
+        actor = cs.get("actor") or ", ".join(name for name in attributed if name) or "Unknown"
+
         case_study = {
             "group": cs.get("name", "Unknown Case Study"),  # 'group' key for UI compatibility
             "id": cs_id,
             "url": f"https://atlas.mitre.org/studies/{cs_id}",
             "procedure": procedure,
             "target": cs.get("target", ""),
-            "actor": cs.get("actor", "Unknown"),
+            "actor": actor,
             "summary": cs.get("description", ""),
             "case_study_type": cs.get("type", "Incident").lower()
         }

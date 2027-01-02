@@ -64,6 +64,31 @@ def test_converter_writes_existing_shape_from_v6():
     }
 
 
+def test_converter_takes_actor_from_attributed_to_entities():
+    doc = _v6()
+    doc["entities"] = {
+        "AML.E0001": {"id": "AML.E0001", "name": "Team A"},
+        "AML.E0002": {"id": "AML.E0002", "name": "Team B"},
+    }
+    doc["relationships"]["AML.CS9999"]["attributed-to"] = [
+        {"source": "AML.CS9999", "target": "AML.E0001"},
+        {"source": "AML.CS9999", "target": "AML.E0002"},
+    ]
+    [study] = gen.convert_case_studies(doc)
+    assert study["actor"] == "Team A, Team B"
+
+
+def test_converter_prefers_inline_actor():
+    doc = _v6()
+    doc["case-studies"]["AML.CS9999"]["actor"] = "Named Actor"
+    doc["entities"] = {"AML.E0001": {"id": "AML.E0001", "name": "Team A"}}
+    doc["relationships"]["AML.CS9999"]["attributed-to"] = [
+        {"source": "AML.CS9999", "target": "AML.E0001"},
+    ]
+    [study] = gen.convert_case_studies(doc)
+    assert study["actor"] == "Named Actor"
+
+
 def test_source_is_pinned_to_the_2026_12_v6_yaml():
     assert gen.ATLAS_YAML_URL == (
         "https://raw.githubusercontent.com/mitre-atlas/atlas-data/"
